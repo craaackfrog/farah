@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.9.0
+// @version      0.10.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -1007,6 +1007,20 @@ function poke() {
 addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.closest?.(SEL.composer)?.textContent.trim()) turnAway(false);
 }, { passive: true, capture: true });
+
+// Slow strokes over her head, back and forth, make her melt. Crossing over her on the way somewhere does not count.
+const STROKE = { slowest: 25, fastest: 520, length: SIZE * 2.2 }; // px per second, and px of stroking it takes
+const stroke = { x: 0, y: 0, at: 0, far: 0 };
+host.addEventListener('pointermove', (e) => {
+  const now = performance.now(), dt = now - stroke.at, far = Math.hypot(e.clientX - stroke.x, e.clientY - stroke.y), pace = far / dt * 1000;
+  Object.assign(stroke, { x: e.clientX, y: e.clientY, at: now });
+  if (grab || turn.away || dt > 400 || pace > STROKE.fastest) { stroke.far = 0; return; }
+  if (pace > STROKE.slowest) stroke.far += far;
+  if (stroke.far < STROKE.length) return;
+  const petted = reaction.id === 'fond' && reaction.until > Date.now();
+  if (!petted) react('fond', 2200);
+  else if (reaction.until < Date.now() + 1500) react('fond', 2200);
+});
 
 let grab = null;
 function take() {
