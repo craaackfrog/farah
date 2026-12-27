@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.20.0
+// @version      0.21.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -21,7 +21,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.20.0';
+const VERSION = '0.21.0';
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
@@ -1057,7 +1057,6 @@ const LINES = {
   music: ['Essa eu conheço.', 'Aumenta. Ninguém vai reclamar.', '"{title}". Anotado.', '"{title}" de novo na minha cabeça, obrigada.', '{artist}? Tá, tu tem gosto.'],
   dinner: ['Três horas sem parar. Já jantou?', 'Banho. Água. Cama. Nessa ordem.', 'Eu durmo em pé. Tu não. Vai.'],
   ready: ['Terminei lá. Vem ver.', 'Tem resposta pra ti.', 'Ei. Clica em mim.'],
-  lost: ['Não achei o Claude ligado. Teu texto tá salvo aqui.'],
   woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
 };
 const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines
@@ -1065,7 +1064,7 @@ const SPEAK_CHANCE = 0.4;
 const SPEAK_MS = 5000;
 let lastLine = '';
 function lineFor(occasion, words = {}) {
-  const all = LINES[occasion], lines = all.filter((line) => (all.length === 1 || line !== lastLine) && (line.match(/{(\w+)}/g) || []).every((slot) => words[slot.slice(1, -1)]));
+  const all = LINES[occasion], lines = all.filter((line) => line !== lastLine && (line.match(/{(\w+)}/g) || []).every((slot) => words[slot.slice(1, -1)]));
   return lines[Math.floor(Math.random() * lines.length)].replace(/{(\w+)}/g, (_, slot) => words[slot]);
 }
 function maySay(occasion, words) {
@@ -1685,7 +1684,6 @@ for (const kind of ['idle', 'effort']) {
 const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
-const DRAFT_MS = 30 * 1000; // how long after loading a new chat may ask for the text written on the desktop
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
 const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
@@ -1770,8 +1768,7 @@ const isHere = () => !document.hidden && document.hasFocus();
 function arrived() {
   clearTimeout(link.awayTimer);
   if (!link.key || !isHere()) return;
-  const fresh = performance.now() < DRAFT_MS && location.pathname === '/new'; // may be the tab that the app opened for a draft
-  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView(), fresh }, (answer) => { if (answer && answer.draft) writeDraft(answer.draft); });
+  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView() }, () => {});
 }
 function left() {
   clearTimeout(link.awayTimer);
@@ -1827,17 +1824,6 @@ function replyReady() {
   ask();
 }
 
-// ---------- Text written on the desktop: goes into the composer of a new chat, for you to send ----------
-function writeDraft(text, tries = 0) {
-  const field = currentComposer();
-  if (!field) { if (tries < 60) setTimeout(() => writeDraft(text, tries + 1), 250); return; }
-  field.focus();
-  // Editors read a paste better than typed lines. If this one ignores it, type.
-  const data = new DataTransfer();
-  data.setData('text/plain', text);
-  const ignored = field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  if (ignored) document.execCommand('insertText', false, text);
-}
 function askKey() {
   const typed = prompt('Link code of the Windows app: right-click Farah by the clock and choose "Copy link code". Leave it empty to unlink.', '');
   if (typed === null) return;

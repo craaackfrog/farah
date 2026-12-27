@@ -20,11 +20,11 @@ function paint() {
 
 // ---------- What she says here: the window measures the words and draws the balloon ----------
 let speech = { line: '', until: 0 }, saidAt = 0, balloonKey = '', forPage = '';
-const mayTalk = () => onScreen() && !writing && (!alive() || voice.news.bubbles !== false);
+const mayTalk = () => onScreen() && (!alive() || voice.news.bubbles !== false);
 const spokeAt = () => saidAt, noteSpoke = (at) => { saidAt = at; };
 function say(line, ms = SPEAK_MS) { lastLine = line; speech = { line, until: clock + ms }; }
 function hush() { speech.until = 0; }
-const words = () => (clock < speech.until && onScreen() && !writing ? speech.line : '');
+const words = () => (clock < speech.until && onScreen() ? speech.line : '');
 // Where a balloon with a box of w by h goes, then its drawing if that changed
 function balloon(w, h) {
   const middle = body.pos.map((v) => v + SIZE / 2), { left, top, tail, below } = balloonSpot(w, h, (screenAt(...middle) || screens[0]).work);
@@ -36,7 +36,7 @@ function balloon(w, h) {
 // ---------- Useful things: replies that wait, music, dinner ----------
 const WAVE_EVERY = 9000, WAVES = 3; // then only the dot stays
 const LONG_SIT = 3 * 60 * 60 * 1000, BREAK_MS = 10 * 60 * 1000, NAG_EVERY = 12 * 60 * 60 * 1000;
-let notices = 0, waves = 0, waveAt = 0, called = false, writing = false;
+let notices = 0, waves = 0, waveAt = 0, called = false;
 let satAt = Date.now(), naggedAt = -Infinity, track = '';
 function setNotices(n) {
   if (n > notices) { waves = WAVES; waveAt = clock + 800; } // after the face of the new mood

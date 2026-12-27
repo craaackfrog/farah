@@ -4,7 +4,6 @@
 const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
-const DRAFT_MS = 30 * 1000; // how long after loading a new chat may ask for the text written on the desktop
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
 const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
@@ -89,8 +88,7 @@ const isHere = () => !document.hidden && document.hasFocus();
 function arrived() {
   clearTimeout(link.awayTimer);
   if (!link.key || !isHere()) return;
-  const fresh = performance.now() < DRAFT_MS && location.pathname === '/new'; // may be the tab that the app opened for a draft
-  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView(), fresh }, (answer) => { if (answer && answer.draft) writeDraft(answer.draft); });
+  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView() }, () => {});
 }
 function left() {
   clearTimeout(link.awayTimer);
@@ -146,17 +144,6 @@ function replyReady() {
   ask();
 }
 
-// ---------- Text written on the desktop: goes into the composer of a new chat, for you to send ----------
-function writeDraft(text, tries = 0) {
-  const field = currentComposer();
-  if (!field) { if (tries < 60) setTimeout(() => writeDraft(text, tries + 1), 250); return; }
-  field.focus();
-  // Editors read a paste better than typed lines. If this one ignores it, type.
-  const data = new DataTransfer();
-  data.setData('text/plain', text);
-  const ignored = field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  if (ignored) document.execCommand('insertText', false, text);
-}
 function askKey() {
   const typed = prompt('Link code of the Windows app: right-click Farah by the clock and choose "Copy link code". Leave it empty to unlink.', '');
   if (typed === null) return;

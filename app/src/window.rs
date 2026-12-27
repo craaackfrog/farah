@@ -25,14 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const TRAY: u32 = WM_APP + 1;
 const NEWS: u32 = WM_APP + 2;
 const UNICODE_TEXT: u32 = 13;
-const EM_SETSEL: u32 = 0xB1;
-const EM_SETLIMITTEXT: u32 = 0xC5;
-const IVORY: u32 = 0x00F5_F9FA; // blue first, as Windows writes colors
-const INK: u32 = 0x0013_1414;
-const WRITE_KEY: u32 = b'F' as u32; // with Ctrl and Alt
-const WRITE_BOX: [f64; 2] = [320.0, 112.0];
 const PAD: [f64; 2] = [18.0, 11.0]; // from the box of the balloon to its text
-const DRAFT_WAIT: u128 = 45_000; // ms for the new chat to take the text
 
 enum Event {
     Down,
@@ -41,10 +34,6 @@ enum Event {
     Lost,
     Menu,
     TrayGone,
-    Write,
-    Send,
-    StopWriting,
-    WriterLeft,
 }
 
 thread_local! {
@@ -81,29 +70,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             SetCursor(LoadCursorW(null_mut(), IDC_HAND));
             return 1;
         },
-        WM_HOTKEY => note(Event::Write),
         WM_CLOSE | WM_DESTROY => unsafe { PostQuitMessage(0) },
         m if m != 0 && m == TASKBAR_CREATED.get() => note(Event::TrayGone),
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
     }
     0
-}
-
-/// The window that holds the text field, over the balloon.
-unsafe extern "system" fn write_procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match message {
-        WM_CTLCOLOREDIT => unsafe {
-            SetBkColor(w as HDC, IVORY);
-            SetTextColor(w as HDC, INK);
-            GetClassLongPtrW(window, GCLP_HBRBACKGROUND) as LRESULT
-        },
-        WM_ACTIVATE if w & 0xFFFF == WA_INACTIVE as usize => {
-            EVENTS.with_borrow_mut(|e| e.push(Event::WriterLeft));
-            0
-        }
-        WM_CLOSE => 0,
-        _ => unsafe { DefWindowProcW(window, message, w, l) },
-    }
 }
 
 /// The page of the linked browser on the screen: the corner where it starts and the screen pixels in each of its own.
@@ -147,14 +118,9 @@ fn frame_of(window: HWND) -> Option<RECT> {
 struct App {
     window: HWND,
     balloon: HWND,
-    writer: HWND,
-    field: HWND,
     font: HFONT,
     words: String,
     words_box: [f64; 2],
-    writing: bool,
-    field_at: [i32; 4],
-    sent: Option<Instant>,
     notices: usize,
     track: Arc<Mutex<Track>>,
     heard: Track,
@@ -194,15 +160,10 @@ pub fn run() {
         TASKBAR_CREATED.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         let (class, instance) = (wide("FarahWindow"), GetModuleHandleW(null()));
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class.as_ptr(), ..zeroed() });
-        let write_class = wide("FarahWriter");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(write_procedure), hInstance: instance, lpszClassName: write_class.as_ptr(), hbrBackground: CreateSolidBrush(IVORY), ..zeroed() });
-        let create = |ex, class: &[u16], style, parent| CreateWindowExW(ex, class.as_ptr(), wide("Farah").as_ptr(), style, 0, 0, 1, 1, parent, null_mut(), instance, null());
+        let create = |ex, class: &[u16]| CreateWindowExW(ex, class.as_ptr(), wide("Farah").as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
         let above = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        let window = create(WS_EX_LAYERED | WS_EX_NOACTIVATE | above, &class, WS_POPUP, null_mut());
-        let balloon = create(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | above, &class, WS_POPUP, null_mut());
-        let writer = create(above, &write_class, WS_POPUP, null_mut());
-        let field = create(0, &wide("EDIT"), WS_CHILD | WS_VISIBLE | (ES_MULTILINE | ES_AUTOVSCROLL) as u32, writer);
-        SetWindowTextW(field, wide("").as_ptr());
+        let window = create(WS_EX_LAYERED | WS_EX_NOACTIVATE | above, &class);
+        let balloon = create(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | above, &class);
         if window.is_null() {
             return complain("Windows did not let Farah open her window.");
         }
@@ -210,20 +171,12 @@ pub fn run() {
         let scale = GetDpiForSystem() as f64 / 96.0;
         // The page falls back to Georgia too
         let font = CreateFontW(-(16.0 * scale).round() as i32, 0, 0, 0, FW_MEDIUM as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Georgia").as_ptr());
-        SendMessageW(field, WM_SETFONT, font as WPARAM, 0);
-        SendMessageW(field, EM_SETLIMITTEXT, 8000, 0);
-        RegisterHotKey(window, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, WRITE_KEY); // if another app has it, the menu still works
         let mut app = App {
             window,
             balloon,
-            writer,
-            field,
             font,
             words: String::new(),
             words_box: [0.0; 2],
-            writing: false,
-            field_at: [0; 4],
-            sent: None,
             notices: 0,
             track: music::listen(),
             heard: None,
@@ -265,10 +218,8 @@ impl App {
                     if message.message == WM_QUIT {
                         return;
                     }
-                    if !self.writer_takes(&message) {
-                        TranslateMessage(&message);
-                        DispatchMessageW(&message);
-                    }
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
                 }
             }
             for event in EVENTS.take() {
@@ -293,7 +244,7 @@ impl App {
             unsafe {
                 // While she moves, keep pace with the screen. At rest, sleep until something happens or the next step is due.
                 if !moving || DwmFlush() != 0 {
-                    let wait = if moving { 8 } else if self.shown || self.writing || !self.words.is_empty() { 33 } else { 1000 };
+                    let wait = if moving { 8 } else if self.shown || !self.words.is_empty() { 33 } else { 1000 };
                     MsgWaitForMultipleObjectsEx(0, null(), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 }
             }
@@ -321,13 +272,6 @@ impl App {
                     self.go_to_reply();
                 }
             }
-            Event::Write if self.writing => self.stop_writing(),
-            Event::Write => self.write(),
-            Event::Send => self.send(),
-            Event::StopWriting => self.stop_writing(),
-            // Only if the keyboard is really elsewhere by now
-            Event::WriterLeft if unsafe { GetForegroundWindow() } == self.writer => {}
-            Event::WriterLeft => self.stop_writing(),
             Event::Lost => self.puppet.call("release", (false,)),
             Event::TrayGone => self.tray(NIM_ADD),
             Event::Menu => return self.menu(),
@@ -407,7 +351,6 @@ impl App {
         if !line.is_empty() {
             self.link.say_in_page(line);
         }
-        self.check_draft();
         self.check_browser();
         let mut screens: Vec<String> = Vec::new();
         unsafe {
@@ -466,9 +409,9 @@ impl App {
         step.moving
     }
 
-    /// Shows what she says, or the balloon to write in, beside her.
+    /// Shows what she says beside her.
     fn speak(&mut self) {
-        let words = if self.writing { String::new() } else { self.puppet.ask("words", ()).unwrap_or_default() };
+        let words = self.puppet.ask("words", ()).unwrap_or_default();
         if words != self.words {
             if !words.is_empty() {
                 self.words_box = self.measure(&words);
@@ -476,33 +419,21 @@ impl App {
             }
             self.words = words;
         }
-        if self.words.is_empty() && !self.writing {
+        if self.words.is_empty() {
             unsafe { ShowWindow(self.balloon, SW_HIDE) };
             return;
         }
-        let [w, h] = if self.writing { WRITE_BOX } else { self.words_box };
+        let [w, h] = self.words_box;
         let Some((corner, mut picture)) = self.puppet.balloon(w, h, self.scale) else { return };
         if let Some(picture) = &mut picture {
             let r = [EDGE + PAD[0], EDGE + PAD[1], w - 2.0 * PAD[0], h - 2.0 * PAD[1]].map(|v| (v * self.scale).round() as i32);
-            if self.writing {
-                cut_out(picture, r);
-            } else {
-                write_words(picture, &self.words, self.font, r);
-            }
+            write_words(picture, &self.words, self.font, r);
         }
         let at = corner.map(|v| (v * self.scale).round() as i32);
         put(self.balloon, at, picture.as_ref());
         unsafe {
             if IsWindowVisible(self.balloon) == 0 {
                 ShowWindow(self.balloon, SW_SHOWNOACTIVATE);
-            }
-            if self.writing {
-                let [x, y, w, h] = [corner[0] + EDGE + PAD[0], corner[1] + EDGE + PAD[1], w - 2.0 * PAD[0], h - 2.0 * PAD[1]].map(|v| (v * self.scale).round() as i32);
-                if self.field_at != [x, y, w, h] {
-                    self.field_at = [x, y, w, h];
-                    SetWindowPos(self.writer, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-                    SetWindowPos(self.field, null_mut(), 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                }
             }
         }
     }
@@ -531,74 +462,6 @@ impl App {
         }
         // A pixel to spare, or the last word may wrap when it is drawn
         [(w + 2) as f64 / self.scale + 2.0 * PAD[0], h as f64 / self.scale + 2.0 * PAD[1]]
-    }
-
-    // ---------- Writing to Claude from anywhere ----------
-
-    fn write(&mut self) {
-        self.writing = true;
-        self.field_at = [0; 4];
-        self.puppet.eval("writing = true; balloonKey = ''");
-        self.speak();
-        unsafe {
-            ShowWindow(self.writer, SW_SHOW);
-            SetForegroundWindow(self.writer);
-            SetFocus(self.field);
-        }
-    }
-
-    /// The text stays in the field for next time.
-    fn stop_writing(&mut self) {
-        if self.writing {
-            self.writing = false;
-            self.puppet.eval("writing = false; ''");
-            unsafe { ShowWindow(self.writer, SW_HIDE) };
-        }
-    }
-
-    /// Enter sends, Shift+Enter starts a line, Esc closes.
-    fn writer_takes(&self, message: &MSG) -> bool {
-        if message.hwnd != self.field || message.message != WM_KEYDOWN {
-            return false;
-        }
-        let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key)) } < 0;
-        match message.wParam as VIRTUAL_KEY {
-            VK_RETURN if !held(VK_SHIFT) => EVENTS.with_borrow_mut(|e| e.push(Event::Send)),
-            VK_ESCAPE => EVENTS.with_borrow_mut(|e| e.push(Event::StopWriting)),
-            VK_A if held(VK_CONTROL) => unsafe {
-                SendMessageW(self.field, EM_SETSEL, 0, -1);
-            },
-            _ => return false,
-        }
-        true
-    }
-
-    /// Opens a new chat, which takes the text through the link. It is never in the address, and never sent by itself.
-    fn send(&mut self) {
-        let text = unsafe {
-            let mut buffer = vec![0u16; GetWindowTextLengthW(self.field) as usize + 1];
-            let n = GetWindowTextW(self.field, buffer.as_mut_ptr(), buffer.len() as i32);
-            String::from_utf16_lossy(&buffer[..n as usize]).replace("\r\n", "\n")
-        };
-        if !text.trim().is_empty() {
-            self.link.state.lock().unwrap().draft = Some(text.trim().to_owned());
-            self.sent = Some(Instant::now());
-            unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("https://claude.ai/new").as_ptr(), null(), null(), SW_SHOWNORMAL) };
-        }
-        self.stop_writing();
-    }
-
-    fn check_draft(&mut self) {
-        let Some(sent) = self.sent else { return };
-        let mut state = self.link.state.lock().unwrap();
-        if state.draft.is_none() {
-            self.sent = None;
-            unsafe { SetWindowTextW(self.field, wide("").as_ptr()) };
-        } else if sent.elapsed().as_millis() > DRAFT_WAIT {
-            state.draft = None;
-            self.sent = None;
-            self.puppet.eval("say(lineFor('lost'), 9000); ''");
-        }
     }
 
     /// The browser was closed with her inside: she comes out.
@@ -655,7 +518,7 @@ impl App {
         let out = self.link.state.lock().unwrap().out;
         let picked = unsafe {
             let menu = CreatePopupMenu();
-            for (id, text) in [(1, if out { "Send her to the browser" } else { "Bring her to the desktop" }), (4, "Write to Claude\tCtrl+Alt+F"), (2, "Copy link code"), (3, "Quit")] {
+            for (id, text) in [(1, if out { "Send her to the browser" } else { "Bring her to the desktop" }), (2, "Copy link code"), (3, "Quit")] {
                 AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
             }
             let mut p = POINT { x: 0, y: 0 };
@@ -673,7 +536,6 @@ impl App {
             }
             2 => copy(self.window, &self.key),
             3 => return false,
-            4 => self.write(),
             _ => {}
         }
         true
@@ -714,14 +576,6 @@ fn put(window: HWND, [x, y]: [i32; 2], picture: Option<&Pixmap>) {
         DeleteObject(bitmap);
         DeleteDC(canvas);
         ReleaseDC(null_mut(), screen);
-    }
-}
-
-/// Leaves a hole, a little smaller than the field, so the field shows whichever window is on top.
-fn cut_out(picture: &mut Pixmap, [x, y, w, h]: [i32; 4]) {
-    let width = picture.width() as usize * 4;
-    for row in picture.data_mut().chunks_exact_mut(width).skip(y as usize + 1).take(h as usize - 2) {
-        row[(x as usize + 1) * 4..(x + w - 1) as usize * 4].fill(0);
     }
 }
 

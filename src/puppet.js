@@ -379,7 +379,6 @@ const LINES = {
   music: ['Essa eu conheço.', 'Aumenta. Ninguém vai reclamar.', '"{title}". Anotado.', '"{title}" de novo na minha cabeça, obrigada.', '{artist}? Tá, tu tem gosto.'],
   dinner: ['Três horas sem parar. Já jantou?', 'Banho. Água. Cama. Nessa ordem.', 'Eu durmo em pé. Tu não. Vai.'],
   ready: ['Terminei lá. Vem ver.', 'Tem resposta pra ti.', 'Ei. Clica em mim.'],
-  lost: ['Não achei o Claude ligado. Teu texto tá salvo aqui.'],
   woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
 };
 const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines
@@ -387,7 +386,7 @@ const SPEAK_CHANCE = 0.4;
 const SPEAK_MS = 5000;
 let lastLine = '';
 function lineFor(occasion, words = {}) {
-  const all = LINES[occasion], lines = all.filter((line) => (all.length === 1 || line !== lastLine) && (line.match(/{(\w+)}/g) || []).every((slot) => words[slot.slice(1, -1)]));
+  const all = LINES[occasion], lines = all.filter((line) => line !== lastLine && (line.match(/{(\w+)}/g) || []).every((slot) => words[slot.slice(1, -1)]));
   return lines[Math.floor(Math.random() * lines.length)].replace(/{(\w+)}/g, (_, slot) => words[slot]);
 }
 function maySay(occasion, words) {
