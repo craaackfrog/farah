@@ -271,7 +271,7 @@ impl App {
             if coming && news["follow"] == true {
                 let from = self.page.map(|page| {
                     let [x, y] = self.in_page(page, self.pos);
-                    serde_json::json!({ "from": true, "x": x, "y": y }).to_string()
+                    serde_json::json!({ "from": true, "x": x, "y": y })
                 });
                 self.go_home(from);
             }
@@ -400,11 +400,13 @@ impl App {
         }
         let k = self.scale / page.dpr;
         let entry = serde_json::json!({ "x": corner[0], "y": corner[1], "vx": vx * k, "vy": vy * k });
-        self.go_home(Some(entry.to_string()));
+        self.go_home(Some(entry));
     }
 
-    fn go_home(&mut self, entry: Option<String>) {
-        self.link.set_out(false, entry);
+    fn go_home(&mut self, entry: Option<serde_json::Value>) {
+        let mut entry = entry.unwrap_or_else(|| serde_json::json!({}));
+        entry["awake"] = (self.puppet.eval("String(woken)") == "true").into();
+        self.link.set_out(false, Some(entry.to_string()));
         self.puppet.call("setOut", (false,));
     }
 

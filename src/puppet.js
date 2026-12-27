@@ -266,6 +266,7 @@ function react(id, ms) {
 const POKES = [['offended', 1500], ['skeptical', 2000], ['eye_roll', 2300], ['stubborn', 2600]];
 const POKE_MS = 5000; // a longer pause starts over
 let pokes = 0, pokedAt = 0;
+let woken = false; // a click ended the sleep that the last reply asked for
 function turnAway(away) {
   if (turn.away === away) return;
   turn.away = away;
@@ -278,6 +279,14 @@ function turnAway(away) {
 }
 function poke() {
   if (turn.away || lastMood === 'concerned') return;
+  if (shown === 'sleepy') {
+    // Waking her is not a poke yet
+    woken = true;
+    active = Date.now();
+    react('startled', 1800);
+    maySay('woken');
+    return;
+  }
   const now = Date.now();
   pokes = now - pokedAt < POKE_MS ? pokes + 1 : 1;
   pokedAt = now;
@@ -339,11 +348,12 @@ function letGo(clicked) {
 // ---------- What she shows: a reaction, then a preview, then the work, then the mood ----------
 function setLook(dressed) {
   const now = Date.now();
+  if (mood !== 'sleepy' || working) woken = false;
   const id = now < reaction.until ? reaction.id
     : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
-    : FACE.POSES[mood] ? mood : 'neutral';
+    : FACE.POSES[mood] && !woken ? mood : 'neutral';
   if (id !== shown) { shown = id; moodAt = performance.now(); }
   if (idle && (idle.over !== shown || (idle.id !== 'dizzy' && typedAt > performance.now() - 1500))) stopIdle();
   if (!idle) show(shown);

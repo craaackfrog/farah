@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.18.0
+// @version      0.19.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -20,7 +20,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.18.0';
+const VERSION = '0.19.0';
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
@@ -901,6 +901,7 @@ function react(id, ms) {
 const POKES = [['offended', 1500], ['skeptical', 2000], ['eye_roll', 2300], ['stubborn', 2600]];
 const POKE_MS = 5000; // a longer pause starts over
 let pokes = 0, pokedAt = 0;
+let woken = false; // a click ended the sleep that the last reply asked for
 function turnAway(away) {
   if (turn.away === away) return;
   turn.away = away;
@@ -913,6 +914,14 @@ function turnAway(away) {
 }
 function poke() {
   if (turn.away || lastMood === 'concerned') return;
+  if (shown === 'sleepy') {
+    // Waking her is not a poke yet
+    woken = true;
+    active = Date.now();
+    react('startled', 1800);
+    maySay('woken');
+    return;
+  }
   const now = Date.now();
   pokes = now - pokedAt < POKE_MS ? pokes + 1 : 1;
   pokedAt = now;
@@ -974,11 +983,12 @@ function letGo(clicked) {
 // ---------- What she shows: a reaction, then a preview, then the work, then the mood ----------
 function setLook(dressed) {
   const now = Date.now();
+  if (mood !== 'sleepy' || working) woken = false;
   const id = now < reaction.until ? reaction.id
     : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
-    : FACE.POSES[mood] ? mood : 'neutral';
+    : FACE.POSES[mood] && !woken ? mood : 'neutral';
   if (id !== shown) { shown = id; moodAt = performance.now(); }
   if (idle && (idle.over !== shown || (idle.id !== 'dizzy' && typedAt > performance.now() - 1500))) stopIdle();
   if (!idle) show(shown);
@@ -1106,7 +1116,8 @@ const LINES = {
   petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
   erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
   shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
-  away: ['Hunf.', 'Tô de mal.']
+  away: ['Hunf.', 'Tô de mal.'],
+  woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
 };
 const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines, shared by every tab
 const SPEAK_CHANCE = 0.4;
@@ -1651,13 +1662,14 @@ function setOut(out, at) {
     update();
     return;
   }
+  if (at && at.awake) { woken = true; update(); } // you woke her on the desktop
   place();
   // Thrown back in: she keeps the speed she came with
   if (at && at.from && !calm.matches && host.style.display !== 'none') {
     // She followed you back: glide from her spot on the desktop to her place here
     Object.assign(body, { pos: [at.x, at.y], speed: [0, 0] });
     wake();
-  } else if (at && !calm.matches && host.style.display !== 'none') {
+  } else if (at && 'vx' in at && !calm.matches && host.style.display !== 'none') {
     link.landing = true; // only your own hand sends her out again
     Object.assign(body, { mode: 'thrown', pos: [at.x, at.y].map((v, i) => within(v, bounds()[i])), speed: [at.vx, at.vy] });
     wake();
@@ -1739,7 +1751,7 @@ function tellApp(dressed) {
   if (!link.key || !(document.hidden ? GM_getValue('out', false) : link.out)) return;
   const now = Date.now(), watching = target.field && performance.now() < target.until;
   const news = {
-    tab: link.tab, mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
+    tab: link.tab, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
     react: reaction.until > now ? [reaction.id, reaction.until] : null,
     caret: watching ? [...caretPoint(target.field).map(Math.round), Math.round((now + target.until - performance.now()) / 1000) * 1000] : null,
     view: document.hasFocus() ? pageView() : null

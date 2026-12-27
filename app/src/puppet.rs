@@ -302,6 +302,30 @@ mod tests {
     }
 
     #[test]
+    fn one_click_wakes_her() {
+        let mut p = Puppet::new();
+        p.call("startAt", (100.0, 100.0));
+        let say = |p: &Puppet, mood: &str, since: u8| p.call("hear", (format!(r#"{{"tab":"a","mood":"{mood}","tagged":true,"since":{since},"wear":null,"view":{{}}}}"#),));
+        let click = |p: &Puppet| {
+            p.call("press", (120.0, 120.0));
+            p.call("release", (true,));
+        };
+        say(&p, "sleepy", 0);
+        assert_eq!(p.eval("shown"), "sleepy");
+        click(&p);
+        assert_eq!(p.eval("shown"), "startled");
+        p.eval("reaction.until = 0; ''");
+        run(&mut p, 0, 2000);
+        assert_eq!(p.eval("shown + pokes"), "neutral0", "awake, and it was not a poke");
+        click(&p);
+        assert_eq!(p.eval("shown"), "offended", "the next one is");
+        p.eval("reaction.until = 0; ''");
+        say(&p, "sleepy", 1);
+        say(&p, "sleepy", 0);
+        assert_eq!(p.eval("shown"), "sleepy", "a new sleepy reply puts her back to sleep");
+    }
+
+    #[test]
     fn knows_ramadan_and_eid() {
         let p = Puppet::new();
         let wear = |date: &str| p.eval(&format!("String(pickFor(new Date({date}), 0, null))"));
