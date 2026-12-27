@@ -24,8 +24,6 @@ pub struct State {
     pub music: bool,
     /// A line for her to say in the page.
     pub say: Option<String>,
-    /// Text written on the desktop, for the new chat that opens for it.
-    pub draft: Option<String>,
     /// Tabs with a reply that the user has not seen, oldest first.
     notices: Vec<Notice>,
     /// Where she enters the page, as JSON, for the tabs that hear of it right away.
@@ -148,16 +146,15 @@ impl Link {
                 (200, "{}".into())
             }
             "/follow/in" => {
-                let draft = {
+                {
                     let mut state = self.state.lock().unwrap();
                     let seat = tab(&body);
                     state.notices.retain(|n| n.tab != seat);
                     state.seat = seat;
                     self.changed.notify_all();
-                    if json(&body)["fresh"] == true { state.draft.take() } else { None }
-                };
+                }
                 self.tell("in", body);
-                (200, serde_json::json!({ "draft": draft }).to_string())
+                (200, "{}".into())
             }
             "/follow/out" => {
                 {
@@ -416,17 +413,6 @@ mod tests {
         request("/follow/in", r#"{"tab":"b"}"#);
         assert!(b.join().unwrap().ends_with(r#"{"go":false,"keep":false}"#), "you went there yourself");
         assert_eq!(link.notices(), 0);
-    }
-
-    #[test]
-    fn a_draft_goes_only_to_the_new_chat() {
-        let link = Link::open(KEY.into(), 0, true, Box::new(|| {})).unwrap();
-        let p = link.port;
-        link.state.lock().unwrap().draft = Some("a \"quoted\"\nline".into());
-        let enter = |body: &str| send(p, &format!("POST /follow/in HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
-        assert!(enter(r#"{"tab":"old","fresh":false}"#).ends_with(r#"{"draft":null}"#));
-        assert!(enter(r#"{"tab":"new","fresh":true}"#).ends_with(r#"{"draft":"a \"quoted\"\nline"}"#));
-        assert!(enter(r#"{"tab":"new","fresh":true}"#).ends_with(r#"{"draft":null}"#));
     }
 
     #[test]
