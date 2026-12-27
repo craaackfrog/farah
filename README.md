@@ -14,6 +14,8 @@ The mood comes from a last line such as `[mood: smirk]` in each reply, which the
 
 **With the browser.** Choose "Copy link code" in her menu, then "Link the Windows app" in the Tampermonkey menu and paste it. From then on she is in one place at a time. Throw her hard at an edge of the page and she lands on the desktop. Throw her hard over the browser and she goes back in. While she is out she still follows the mood of the replies.
 
+She also comes along by herself when you go to another tab or window, and goes back when you return to claude.ai. If you threw her out by hand, she stays out until you throw her back. "Follow me to other tabs and windows" in the Tampermonkey menu turns this off.
+
 **With the Claude app for Windows.** Open `farah.[version].mcpb` with it. That adds a tool, `set_mood`, which Claude calls to change her face.
 
 The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret and the size of the page, never the conversation. The code is kept in `.farah` in your user folder.

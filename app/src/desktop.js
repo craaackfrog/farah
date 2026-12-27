@@ -7,7 +7,9 @@ let page = null; // [x, y, k]: where the page of the linked browser starts, and 
 const TOSS_SPEED = 1000; // a throw this hard over the browser goes in, as hard as the one that takes her out
 
 const onScreen = () => out && !covered;
-const describe = () => {}, hush = () => {}, maySay = () => {}, drawBody = () => {}, hitWall = () => {}, keepPlace = () => {};
+const describe = () => {}, hush = () => {}, maySay = () => {}, drawBody = () => {}, hitWall = () => {};
+let spot = [0, 0]; // where she was last put down or landed
+function keepPlace(pos) { spot = [...pos]; }
 const caretPoint = () => [target.x, target.y];
 function paint() {
   painted = compose().map(({ m, o, paths }) => ['g ' + [...m, o].join(' '), ...paths.map((p) => `p ${p.fill}\t${p.d}`)].join('\n')).join('\n');
@@ -113,9 +115,17 @@ function setOut(value) {
   grab = null;
   tossed = false;
   body.mode = 'rest';
-  if (out) { stay(); paint(); }
+  if (out) { stay(spot); body.pos = [...body.goal]; settle(); paint(); }
 }
+// She comes along from the page at x, y to her spot
+function hop(x, y) {
+  setOut(true);
+  body.pos = [x, y];
+  stay(spot);
+}
+// Whoever takes her out speaks next
+function forget() { voice = null; }
 function setScreens(list) { screens = list; if (body.mode === 'rest') stay(); }
 // Back inside the nearest screen
-function stay() { body.goal = body.pos.map((v, i) => Math.round(within(v, bounds()[i]))); wake(); }
-function startAt(x, y) { body.goal = [x, y]; settle(); stay(); settle(); update(); paint(); }
+function stay(from = body.pos) { body.goal = from.map((v, i) => Math.round(within(v, bounds()[i]))); wake(); }
+function startAt(x, y) { body.goal = [x, y]; settle(); stay(); settle(); spot = [...body.pos]; update(); paint(); }

@@ -16,6 +16,10 @@ const HOLD: Duration = Duration::from_secs(25);
 #[derive(Default)]
 pub struct State {
     pub out: bool,
+    /// She went out by following the user, so she also comes back with them. A throw by hand keeps her out.
+    pub follows: bool,
+    /// The tab the user was last in, the only one that may take her along.
+    seat: String,
     /// Where she enters the page, as JSON, for the tabs that hear of it right away.
     pub entry: Option<(Instant, String)>,
     pub listeners: usize,
@@ -35,7 +39,7 @@ impl Link {
     pub fn open(key: String, port: u16, out: bool, wake: Box<dyn Fn() + Send + Sync>) -> std::io::Result<Arc<Self>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let port = listener.local_addr()?.port();
-        let link = Arc::new(Self { state: Mutex::new(State { out, ..State::default() }), changed: Condvar::new(), key, port, wake });
+        let link = Arc::new(Self { state: Mutex::new(State { out, follows: true, ..State::default() }), changed: Condvar::new(), key, port, wake });
         let (server, crowd) = (link.clone(), Arc::new(AtomicUsize::new(0)));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -56,6 +60,7 @@ impl Link {
     pub fn set_out(&self, out: bool, entry: Option<String>) {
         let mut state = self.state.lock().unwrap();
         state.out = out;
+        state.follows = false;
         state.entry = entry.map(|e| (Instant::now(), e));
         self.changed.notify_all();
     }
@@ -91,9 +96,28 @@ impl Link {
                         return (409, String::new());
                     }
                     state.out = true;
+                    state.follows = false;
                     self.changed.notify_all();
                 }
                 self.tell("out", body);
+                (200, "{}".into())
+            }
+            "/follow/in" => {
+                self.state.lock().unwrap().seat = tab(&body);
+                self.tell("in", body);
+                (200, "{}".into())
+            }
+            "/follow/out" => {
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if state.out || state.seat != tab(&body) {
+                        return (409, String::new());
+                    }
+                    state.out = true;
+                    state.follows = true;
+                    self.changed.notify_all();
+                }
+                self.tell("follow", body);
                 (200, "{}".into())
             }
             "/wait/in" => (200, self.hold(false, stream)),
@@ -123,6 +147,10 @@ impl Link {
         let entry = state.entry.as_ref().filter(|(at, _)| state.out != believed && at.elapsed() < Duration::from_secs(2));
         format!(r#"{{"out":{},"at":{}}}"#, state.out, entry.map_or("null", |(_, e)| e))
     }
+}
+
+fn tab(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| Some(v["tab"].as_str()?.to_owned())).unwrap_or_default()
 }
 
 fn is_open(stream: &TcpStream) -> bool {
@@ -271,6 +299,22 @@ mod tests {
         });
         assert!(ask("/wait/out").ends_with(r#"{"out":false,"at":{"x":5}}"#));
         assert_eq!(link.state.lock().unwrap().listeners, 0);
+    }
+
+    #[test]
+    fn only_the_tab_you_were_in_takes_her_along() {
+        let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
+        let ask = |path: &str, tab: &str| post(link.port, KEY, path, &format!(r#"{{"tab":"{tab}"}}"#)).unwrap();
+        let state = || { let s = link.state.lock().unwrap(); (s.out, s.follows) };
+        assert!(ask("/follow/in", "a") && ask("/follow/in", "b"));
+        assert!(!ask("/follow/out", "a"), "you went from a to b, not away");
+        assert!(ask("/follow/out", "b"));
+        assert_eq!(state(), (true, true));
+        link.set_out(false, None);
+        assert!(ask("/out", "b"));
+        assert_eq!(state(), (true, false), "thrown by hand, she stays");
+        assert!(!ask("/follow/out", "b"));
+        assert_eq!(state(), (true, false));
     }
 
     #[test]
