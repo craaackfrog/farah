@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.1.0
+// @version      0.1.1
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -14,7 +14,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -24,7 +24,7 @@ const LONG_TASK_MS = 20 * 1000;
 const SEL = {
   composer: '[contenteditable="true"][aria-label*="prompt"], [contenteditable="true"][role="textbox"], [contenteditable="true"].ProseMirror',
   streaming: 'button[aria-label="Stop response"], [data-is-streaming="true"]',
-  message: '[role="article"], article, [aria-label^="Message "]',
+  sent: '[data-testid="user-message"]',
   userText: '[data-testid="user-message"], [contenteditable], pre, code',
   homeLink: 'a[href="/new"], a[href="/"]'
 };
@@ -368,8 +368,10 @@ const moodId = (s) => s.trim().toLowerCase().replace(/[ -]+/g, '_');
 function replyMood() {
   const tagged = [...document.querySelectorAll('[data-farah-mood]')].pop();
   if (!tagged) return 'neutral';
-  const newest = [...document.querySelectorAll(SEL.message)].pop();
-  return !newest || newest.contains(tagged) || tagged.contains(newest) ? tagged.dataset.farahMood : 'neutral';
+  // A tag older than the last sent message belongs to a previous reply
+  const sent = [...document.querySelectorAll(SEL.sent)].pop();
+  const current = !sent || sent.compareDocumentPosition(tagged) & Node.DOCUMENT_POSITION_FOLLOWING;
+  return current ? tagged.dataset.farahMood : 'neutral';
 }
 
 let active = Date.now(), streamStart = 0, preview = null, mood = 'neutral';
