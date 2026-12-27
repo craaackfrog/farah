@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.1.1
+// @version      0.2.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -9,23 +9,25 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_setClipboard
 // ==/UserScript==
 
 (() => {
 'use strict';
 
-const VERSION = '0.1.1';
+const VERSION = '0.2.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
 const LONG_TASK_MS = 20 * 1000;
+const LOOK_MS = 4 * 1000; // how long the eyes stay on the last thing that moved
 
 // Everything that depends on claude.ai's markup. If the site changes, fix it here.
 const SEL = {
   composer: '[contenteditable="true"][aria-label*="prompt"], [contenteditable="true"][role="textbox"], [contenteditable="true"].ProseMirror',
   streaming: 'button[aria-label="Stop response"], [data-is-streaming="true"]',
   sent: '[data-testid="user-message"]',
-  userText: '[data-testid="user-message"], [contenteditable], pre, code',
+  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face',
   homeLink: 'a[href="/new"], a[href="/"]'
 };
 
@@ -168,6 +170,17 @@ const FACE = (() => {
   // amount 0..1 closes the eyes on top of any pose
   const blink = (p, amount) => amount <= 0 ? p : { ...p, eyes: p.eyes.map((e, i) => e.pupil[2] < 6 ? e : blendEye(e, eyeOf('shut', i ? 1 : -1), amount, amount)) };
 
+  // How much each mood lets the eyes leave its own look. The rest follow fully.
+  const FOLLOW = { side_glance: 0.4, thinking: 0.4, conceding: 0.4, flustered: 0.4, skeptical: 0.7, laughing: 0.5, eye_roll: 0, stubborn: 0, smug: 0, sleepy: 0 };
+  const follow = (id) => FOLLOW[id] ?? 1;
+  // Turn the pupils towards x, y (-1..1), keeping them between the lids
+  const gaze = (p, { x, y, w }) => w < 0.01 ? p : { ...p, eyes: p.eyes.map((e, i) => {
+    const [px, py, r] = e.pupil, h = r * 1.15 - 5;
+    const top = Math.min(495, e.up[1][1] - e.w[0] / 2 + h), bottom = Math.max(495, e.low[1][1] + e.w[1] / 2 - h);
+    const ty = Math.min(bottom, Math.max(top, 495 + y * 16));
+    return { ...e, pupil: [...lerp([px, py], [(i ? 570 : 440) + x * 17, ty], w), r] };
+  }) };
+
   const wide = (p) => p.map(([x, y]) => [505 + (x - 505) * 1.14, y]);
   const HOOD = wide([[270, 860], [312, 660], [308, 420], [370, 240], [500, 175], [628, 225], [692, 400], [690, 650], [745, 860]]);
   const OPENING = wide([[370, 430], [375, 590], [430, 695], [505, 735], [580, 700], [635, 595], [638, 430], [590, 350], [505, 315], [420, 345], [370, 430]]);
@@ -193,7 +206,7 @@ const FACE = (() => {
     if (!m) return { ink: '', drop: '', at: [0, 0] };
     return { at: m.at, ink: (m.lines || []).map(([p, w], i) => brush(p, w, 2 + i * 1.7 + o)).join('') + (m.dots || []).map((d) => disc(d[0], d[1], d[2], d[2] * 1.15)).join(''), drop: m.drop ? blob(m.drop) : '' };
   };
-  return { POSES, mix, blink, draw, marks, span, spring };
+  return { POSES, mix, blink, gaze, follow, draw, marks, span, spring };
 })();
 
 // ---------- Widget ----------
@@ -213,9 +226,11 @@ Object.assign(host.style, {
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, fill: '#141413', role: 'img' });
 const head = svgEl('g', {}, svg);
 const part = {};
+const features = svgEl('g', {});
 for (const [name, fill] of [['paper', '#FAF9F5'], ['hijab'], ['cheeks'], ['nose'], ['eyes'], ['brows'], ['lips', '#B8606A'], ['inner']]) {
-  part[name] = svgEl('path', fill ? { fill } : {}, head);
+  part[name] = svgEl('path', fill ? { fill } : {}, name === 'paper' || name === 'hijab' ? head : features);
 }
+head.append(features);
 const markGroup = svgEl('g', {}, head);
 const markInk = svgEl('path', {}, markGroup);
 const markDrop = svgEl('path', { fill: '#6A9BCC' }, markGroup);
@@ -225,14 +240,17 @@ document.body.append(host);
 // ---------- Animation ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0 };
+const eyes = { x: 0, y: 0, w: 0 }; // where the eyes are now: direction, and how far they left the mood's own look
 
 function paint() {
   const { t, take } = anim;
   const cover = t < 1 ? Math.max(0, 1 - Math.abs(t - 0.38) / 0.22) * 0.9 : 0; // half-blink while the gaze jumps
-  const f = FACE.draw(FACE.blink(FACE.mix(anim.from, anim.to, t), Math.max(cover, anim.shut)), take);
+  const f = FACE.draw(FACE.blink(FACE.gaze(FACE.mix(anim.from, anim.to, t), eyes), Math.max(cover, anim.shut)), take);
   for (const name in part) part[name].setAttribute('d', f[name]);
   part.cheeks.setAttribute('fill', f.cheekFill);
   part.inner.setAttribute('fill', f.innerFill);
+  // The face turns a little inside the hijab, which reads better than pupils alone at this size
+  features.setAttribute('transform', `translate(${(eyes.x * eyes.w * 13).toFixed(1)} ${(eyes.y * eyes.w * 9).toFixed(1)})`);
   const leaving = t < 0.3, mark = FACE.marks(leaving ? anim.fromId : anim.toId, take), [x, y] = mark.at;
   const pop = leaving ? 1 - t / 0.3 : Math.max(0, FACE.spring(FACE.span(t, 0.5, 1)));
   markInk.setAttribute('d', mark.ink);
@@ -254,6 +272,42 @@ function show(id) {
   if (calm.matches) paint();
 }
 
+// ---------- Gaze: the eyes follow the mouse, or the caret while you type. Only positions are read, never the text. ----------
+const target = { x: 0, y: 0, field: null, at: -Infinity, moved: false };
+const aim = { x: 0, y: 0 };
+addEventListener('pointermove', (e) => {
+  if (e.clientX === target.x && e.clientY === target.y) return; // browsers also send moves when the page shifts under a still mouse
+  Object.assign(target, { x: e.clientX, y: e.clientY, field: null, at: performance.now(), moved: true });
+}, { passive: true, capture: true });
+addEventListener('input', (e) => {
+  const field = e.target.closest?.(SEL.composer);
+  if (field) Object.assign(target, { field, at: performance.now(), moved: true });
+}, { passive: true, capture: true });
+
+function caretPoint(field) {
+  const sel = getSelection(), box = field.getBoundingClientRect();
+  const r = sel.rangeCount && field.contains(sel.focusNode) ? sel.getRangeAt(0).getBoundingClientRect() : null;
+  return r && r.height ? [r.right, r.top + r.height / 2] : [box.left, box.top + box.height / 2]; // an empty line has no caret box
+}
+// Moves the eyes one step and says whether anything changed
+function stepEyes(now, dt) {
+  if (target.moved) {
+    target.moved = false;
+    const [x, y] = target.field ? caretPoint(target.field) : [target.x, target.y];
+    const r = host.getBoundingClientRect(), dx = x - r.left - SIZE / 2, dy = y - r.top - SIZE / 2;
+    const reach = Math.max(SIZE * 1.5, Math.hypot(dx, dy));
+    aim.x = dx / reach;
+    aim.y = dy / reach;
+  }
+  const w = now - target.at < LOOK_MS ? FACE.follow(anim.toId) : 0;
+  if (Math.abs(aim.x - eyes.x) + Math.abs(aim.y - eyes.y) + Math.abs(w - eyes.w) < 0.01) return false;
+  const k = 1 - Math.exp(-dt / 80);
+  eyes.x += (aim.x - eyes.x) * k;
+  eyes.y += (aim.y - eyes.y) * k;
+  eyes.w += (w - eyes.w) * k;
+  return true;
+}
+
 let last = performance.now(), boil = 0, blinkAt = last + 2500;
 setInterval(() => {
   const now = performance.now(), dt = Math.min(100, now - last);
@@ -265,6 +319,7 @@ setInterval(() => {
   if (b >= 1) blinkAt = now + 2200 + Math.random() * 3200;
   if (shut !== anim.shut) { anim.shut = shut; dirty = true; }
   if ((boil += dt) > 230) { boil = 0; anim.take = 1 - anim.take; dirty = true; }
+  if (stepEyes(now, dt)) dirty = true;
   if (dirty) paint();
 }, 33);
 
@@ -333,48 +388,104 @@ host.addEventListener('pointerup', drop);
 host.addEventListener('pointercancel', drop);
 
 // ---------- Mood: read the tag at the end of the reply, then hide it ----------
-const TAG = /(?:^|\n)\s*\[mood:\s*([a-z][a-z _-]*)\]\s*$/i;
-const TAG_ONLY = /^\s*\[mood:\s*[a-z][a-z _-]*\]\s*$/i;
+const TAG = /(?:^|\n)[\s\u200b]*\[mood:\s*([a-z][a-z _-]*)\][\s\u200b]*$/i;
+const TAG_ONLY = /^[\s\u200b]*\[mood:\s*[a-z][a-z _-]*\][\s\u200b]*$/i;
 const TAG_PARTIAL = /^\s*\[(?:m|mo|moo|mood(?::[^\]\n]*)?)?$/i; // still being streamed
 const isStreaming = () => !!document.querySelector(SEL.streaming);
+const moodId = (s) => s.trim().toLowerCase().replace(/[ -]+/g, '_');
+const cutText = new WeakMap(); // block -> its text after the tag was cut out
+
+const isUserText = (el) => !!el.closest(`${SEL.notReply}, ${SEL.sent}`);
+
+// The nearest block around a text node, whatever element the site uses for a paragraph
+function blockOf(node) {
+  let el = node.parentElement;
+  while (el.parentElement && el !== document.body && /^(inline|contents)/.test(getComputedStyle(el).display)) el = el.parentElement;
+  return el;
+}
+// Text of a block with <br> as a line break, plus where each text node starts in it
+function textOf(block) {
+  const nodes = [], walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  let text = '';
+  while (walk.nextNode()) {
+    const n = walk.currentNode;
+    if (n.nodeType === 3) { nodes.push([n, text.length]); text += n.nodeValue; }
+    else if (n.tagName === 'BR') text += '\n';
+  }
+  return { text, nodes };
+}
 
 function readTags(streaming) {
-  for (const p of document.querySelectorAll('p, li')) {
-    const text = p.textContent;
-    if (p.dataset.farahHidden && !TAG_ONLY.test(text) && !TAG_PARTIAL.test(text)) {
-      p.style.removeProperty('display');
-      delete p.dataset.farahHidden;
-      delete p.dataset.farahMood;
-    }
-    if (!text.includes('[') || p.closest(SEL.userText)) continue;
-    const whole = TAG_ONLY.test(text);
-    if (whole || (streaming && TAG_PARTIAL.test(text))) {
-      p.style.setProperty('display', 'none', 'important');
-      p.dataset.farahHidden = '1';
-    }
-    if (whole) p.dataset.farahMood = moodId(text.match(TAG)[1]);
-    else if (!streaming) {
-      // The tag landed on the last line of a longer paragraph: cut only that line
-      const node = p.lastChild;
-      if (node && node.nodeType === 3 && TAG.test(node.nodeValue)) {
-        p.dataset.farahMood = moodId(node.nodeValue.match(TAG)[1]);
-        node.nodeValue = node.nodeValue.replace(TAG, '');
+  // Elements can be reused for other text, so drop marks that no longer fit
+  for (const el of document.querySelectorAll('[data-farah-hidden], [data-farah-mood]')) {
+    const text = el.textContent;
+    if (el.dataset.farahHidden ? TAG_ONLY.test(text) || (streaming && TAG_PARTIAL.test(text)) : cutText.get(el) === text) continue;
+    if (el.dataset.farahHidden) el.style.removeProperty('display');
+    delete el.dataset.farahHidden;
+    delete el.dataset.farahMood;
+  }
+  const blocks = new Set(), walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const n = walk.currentNode;
+    if (n.nodeValue.includes('[') && !isUserText(n.parentElement)) blocks.add(blockOf(n));
+  }
+  for (const block of blocks) {
+    const { text, nodes } = textOf(block), tag = text.match(TAG);
+    if (TAG_ONLY.test(text) || (streaming && TAG_PARTIAL.test(text))) {
+      block.style.setProperty('display', 'none', 'important');
+      block.dataset.farahHidden = '1';
+      if (tag) block.dataset.farahMood = moodId(tag[1]);
+    } else if (tag) {
+      // The tag is the last line of a longer block: cut only that line
+      for (const [n, start] of nodes) {
+        const keep = Math.max(0, tag.index - start);
+        if (keep < n.nodeValue.length) n.nodeValue = n.nodeValue.slice(0, keep);
       }
+      block.dataset.farahMood = moodId(tag[1]);
+      cutText.set(block, block.textContent);
     }
   }
 }
-const moodId = (s) => s.trim().toLowerCase().replace(/[ -]+/g, '_');
 
-function replyMood() {
-  const tagged = [...document.querySelectorAll('[data-farah-mood]')].pop();
-  if (!tagged) return 'neutral';
-  // A tag older than the last sent message belongs to a previous reply
-  const sent = [...document.querySelectorAll(SEL.sent)].pop();
-  const current = !sent || sent.compareDocumentPosition(tagged) & Node.DOCUMENT_POSITION_FOLLOWING;
-  return current ? tagged.dataset.farahMood : 'neutral';
+// Whether a is further down the page than b. Lists can be reversed or virtualized, so position beats document order.
+function isBelow(a, b) {
+  const shown = (el) => { while (el.parentElement && !el.getBoundingClientRect().height) el = el.parentElement; return el; };
+  const x = shown(a), y = shown(b);
+  const gap = x.contains(y) || y.contains(x) ? 0 : x.getBoundingClientRect().bottom - y.getBoundingClientRect().bottom;
+  return Math.abs(gap) > 1 ? gap > 0 : !!(b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+const lowest = (list) => [...list].reduce((a, b) => !a || isBelow(b, a) ? b : a, null);
+
+function replyTag() {
+  // Look in the conversation this composer belongs to, not in a panel next to it
+  let scope = [...document.querySelectorAll(SEL.composer)].find(visible) || document.body;
+  while (scope !== document.body && !scope.querySelector('[data-farah-mood]')) scope = scope.parentElement;
+  const tagged = lowest(scope.querySelectorAll('[data-farah-mood]'));
+  if (!tagged) return null;
+  // A tag above the last sent message belongs to a previous reply
+  const sent = lowest(scope.querySelectorAll(SEL.sent));
+  return !sent || isBelow(tagged, sent) ? tagged : null;
 }
 
-let active = Date.now(), streamStart = 0, preview = null, mood = 'neutral';
+// Page structure around the last tags, without any message text, for fixing SEL when the site changes
+function diagnostics() {
+  const desc = (el) => el.tagName.toLowerCase() + [...el.attributes]
+    .filter((a) => /^(role|contenteditable|data-(testid|is-streaming|farah-.*))$/.test(a.name)).map((a) => `[${a.name}="${a.value}"]`).join('');
+  const chain = (el) => { const out = []; for (; el && el !== document.body; el = el.parentElement) out.push(desc(el)); return out; };
+  const tags = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) if (/\[mood:/i.test(walk.currentNode.nodeValue)) tags.push(chain(walk.currentNode.parentElement));
+  return JSON.stringify({
+    version: VERSION, project: location.pathname.includes('/project/'), streaming: isStreaming(), mood, shown: anim.toId,
+    read: [...document.querySelectorAll('[data-farah-mood]')].map((el) => el.dataset.farahMood),
+    sent: document.querySelectorAll(SEL.sent).length, composers: document.querySelectorAll(SEL.composer).length, tags: tags.slice(-4),
+    brand: [...document.querySelectorAll(SEL.homeLink), ...wordmarks()].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { at: [r.left, r.top, r.width, r.height].map(Math.round), chain: chain(el).slice(0, 5), inside: [...el.children].map(desc) };
+    })
+  }, null, 2);
+}
+
+let active = Date.now(), streamStart = 0, preview = null, mood = 'neutral', tagEl = null, oldTag = null;
 for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
   addEventListener(type, () => {
     const wasIdle = Date.now() - active > IDLE_MS;
@@ -384,22 +495,48 @@ for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
 }
 
 // ---------- Name ----------
+// Swap only the wordmark that is really on screen, in its own place. If none is found for sure, leave the page alone.
+function inBrandSpot(el) {
+  const r = el.getBoundingClientRect();
+  return r.top >= 0 && r.top < 80 && r.left >= 0 && r.left < 200 && r.width > 30 && r.width < 200 && r.height >= 8 && r.height < 48;
+}
+const wordmarks = () => [...document.querySelectorAll('svg')].filter((el) => {
+  const r = el.getBoundingClientRect();
+  return r.width > r.height * 2 && inBrandSpot(el) && !host.contains(el);
+});
+function isBrand(el) {
+  const named = (e) => !!e && (e.getAttribute('aria-label') || '').trim() === 'Claude';
+  const link = el.closest(SEL.homeLink);
+  if (named(el) || el.querySelector('title')?.textContent.trim() === 'Claude' || named(el.closest('[aria-label]'))) return true;
+  return !!link || !!el.parentElement?.parentElement?.querySelector(SEL.homeLink);
+}
+function renameSvg(el) {
+  const shapes = [...el.children].filter((c) => !/^(title|desc|defs|style)$/i.test(c.tagName));
+  if (!shapes.length) return;
+  const box = el.getBBox();
+  if (!box.width || !box.height) return;
+  const drawn = el.querySelector('path, text, use') || el, fill = getComputedStyle(drawn).fill;
+  for (const shape of shapes) shape.style.setProperty('display', 'none', 'important');
+  const word = svgEl('text', { x: box.x, y: box.y + box.height, 'font-size': box.height / 0.74, 'data-farah-word': '' }, el);
+  word.textContent = NAME;
+  Object.assign(word.style, { fontFamily: '"Anthropic Serif", Georgia, serif', fontWeight: '500', fill: fill === 'none' ? 'currentColor' : fill });
+  el.style.overflow = 'visible';
+}
 function rename() {
-  for (const a of document.querySelectorAll(SEL.homeLink)) {
-    if (a.dataset.farahName) continue;
-    const label = (a.getAttribute('aria-label') || a.textContent || a.querySelector('[aria-label]')?.getAttribute('aria-label') || a.querySelector('title')?.textContent || '').trim();
-    if (label !== 'Claude') continue;
-    a.dataset.farahName = '1';
-    a.setAttribute('aria-label', NAME);
-    const color = getComputedStyle(a).color;
-    if (getComputedStyle(a).position === 'static') a.style.position = 'relative';
-    for (const child of a.children) child.style.visibility = 'hidden';
-    if (!a.children.length) { a.firstChild.nodeValue = NAME; continue; }
-    const word = document.createElement('span');
-    word.textContent = NAME;
-    word.setAttribute('aria-hidden', 'true');
-    Object.assign(word.style, { position: 'absolute', left: '0', top: '50%', transform: 'translateY(-50%)', whiteSpace: 'nowrap', font: '500 20px/1 "Anthropic Serif", Georgia, serif', color });
-    a.append(word);
+  const done = [];
+  for (const el of wordmarks()) {
+    if (!el.querySelector('[data-farah-word]') && isBrand(el)) { renameSvg(el); done.push(el); }
+  }
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const n = walk.currentNode, el = n.parentElement;
+    if (n.nodeValue.trim() !== 'Claude' || el.closest('svg, [contenteditable], [data-testid$="-message"]') || !inBrandSpot(el)) continue;
+    n.nodeValue = n.nodeValue.replace('Claude', NAME);
+    done.push(el);
+  }
+  for (const el of done) {
+    const link = el.closest(SEL.homeLink);
+    if (link?.getAttribute('aria-label') === 'Claude') link.setAttribute('aria-label', NAME);
   }
   if (/ - Claude$/.test(document.title)) document.title = document.title.replace(/Claude$/, NAME);
 }
@@ -407,12 +544,16 @@ function rename() {
 // ---------- Loop ----------
 function update() {
   const streaming = isStreaming(), now = Date.now();
+  if (streaming && !streamStart) oldTag = tagEl;
   streamStart = streaming ? streamStart || now : 0;
   readTags(streaming);
-  if (!streaming) mood = replyMood();
+  tagEl = replyTag();
+  mood = tagEl ? tagEl.dataset.farahMood : 'neutral';
+  // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
+  const working = streaming && (!tagEl || tagEl === oldTag);
   show(now < poked ? 'offended'
     : preview ? preview
-    : streaming ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
+    : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
     : mood);
   rename();
@@ -423,12 +564,13 @@ new MutationObserver(() => {
   if (queued) return;
   queued = true;
   setTimeout(() => { queued = false; update(); }, 120);
-}).observe(document.body, { childList: true, characterData: true, subtree: true });
+}).observe(document.body, { childList: true, characterData: true, subtree: true, attributeFilter: ['data-is-streaming'] });
 addEventListener('resize', place);
 setInterval(update, 1000); // layout shifts and timers that change no nodes
 
 GM_registerMenuCommand('Show or hide the face', () => { GM_setValue('hidden', hidden = !hidden); place(); });
 GM_registerMenuCommand('Reset position', () => { GM_setValue('offset', offset = null); place(); });
+GM_registerMenuCommand('Copy diagnostics', () => GM_setClipboard(diagnostics()));
 GM_registerMenuCommand('Preview next mood', () => {
   const ids = Object.keys(FACE.POSES);
   preview = ids[ids.indexOf(preview) + 1] || null;
