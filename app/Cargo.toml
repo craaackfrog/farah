@@ -1,0 +1,34 @@
+[package]
+name = "farah"
+version = "0.17.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+rquickjs = "0.15"
+serde_json = "1"
+tiny-skia = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_LibraryLoader",
+  "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# These two do the drawing, so they get speed instead of size
+[profile.release.package.rquickjs-sys]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3

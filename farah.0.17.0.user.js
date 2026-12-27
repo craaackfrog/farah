@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.16.0
+// @version      0.17.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -13,33 +13,16 @@
 // @grant        GM_xmlhttpRequest
 // @connect      api.open-meteo.com
 // @connect      geocoding-api.open-meteo.com
+// @connect      127.0.0.1
 // @updateURL    https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js
 // @downloadURL  https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js
 // ==/UserScript==
-
 (() => {
 'use strict';
 
-const VERSION = '0.16.0';
-const NAME = 'Farah';
-const SIZE = 96;
-const IDLE_MS = 4 * 60 * 1000;
-const LONG_TASK_MS = 20 * 1000;
-const READ_MS = 4000; // how long she keeps watching the text after the last key
-const GLANCE_MS = 2500; // how long she watches the mouse before losing interest
-const GLANCE_EVERY = [25 * 1000, 50 * 1000]; // shortest and longest wait before she looks at the mouse again
-const IDLE_EVERY = [45 * 1000, 90 * 1000]; // the same for the little idle scenes
-const EFFORT_EVERY = [25 * 1000, 40 * 1000]; // and for the effort scenes, while a thought takes long
-const REST_MS = 15 * 1000; // no idle scene this soon after typing or after a new mood
+const VERSION = '0.17.0';
 
-// Everything that depends on claude.ai's markup. If the site changes, fix it here.
-const SEL = {
-  composer: '[contenteditable="true"][aria-label*="prompt"], [contenteditable="true"][role="textbox"], [contenteditable="true"].ProseMirror',
-  streaming: 'button[aria-label="Stop response"], [data-is-streaming="true"]',
-  sent: '[data-testid="user-message"]',
-  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble',
-  homeLink: 'a[href="/new"], a[href="/"]'
-};
+// Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
 // ---------- Face: every mood is the same set of brush lines, so any pose can turn into any other ----------
 const FACE = (() => {
@@ -219,12 +202,13 @@ const FACE = (() => {
   const rgb = (c) => `rgb(${c.map((v) => Math.round(v)).join(',')})`;
   const tiny = (p) => { const c = centre(p); return p.every((q) => Math.hypot(q[0] - c[0], q[1] - c[1]) < 1.5); };
   const soft = (p) => tiny(p) ? '' : blob(p);
+  // The same in every pose, so each take of these is drawn once
+  const still = [0, 0.7].map((o) => ({ hijab: brush(HOOD, 30, 2.9 + o) + brush(OPENING, 23, 1.4 + o), nose: brush([[508, 520], [522, 585], [500, 600]], 10, 5 + o) }));
   const draw = (p, take) => {
     const o = take ? 0.7 : 0;
     return {
       paper: PAPER,
-      hijab: brush(HOOD, 30, 2.9 + o) + brush(OPENING, 23, 1.4 + o),
-      nose: brush([[508, 520], [522, 585], [500, 600]], 10, 5 + o),
+      ...still[take ? 1 : 0],
       brows: p.brows.map((b, i) => blob(b) + brush([...b, b[0]], 7, 3 + i * 2 + o)).join(''),
       eyes: p.eyes.map((e, i) => brush(e.up, e.w[0], 1 + i * 3 + o) + brush(e.low, e.w[1], 4 + i + o) + disc(e.pupil[0], e.pupil[1], e.pupil[2], e.pupil[2] * 1.15)).join(''),
       lips: blob(p.lips),
@@ -437,7 +421,7 @@ const WEAR = (() => {
     return cache[id + take] ||= { ...NOTHING, ...it, layers: { ...NOTHING.layers, ...it.draw(kit(take ? 0.7 : 0)) } };
   };
   // Scale from the chin line, so the head keeps standing on the same spot
-  const fitOf = ([s, dx, dy]) => `translate(${(505 * (1 - s) + dx).toFixed(1)} ${(860 * (1 - s) + dy).toFixed(1)}) scale(${s.toFixed(3)})`;
+  const fitOf = ([s, dx, dy]) => [s, 0, 0, s, 505 * (1 - s) + dx, 860 * (1 - s) + dy];
   return { ids: Object.keys(ITEMS), wear, fitOf };
 })();
 
@@ -649,6 +633,403 @@ const PLAYS = (() => {
   return { idle: Object.keys(IDLE), effort: Object.keys(EFFORT), at, fitting, ms: (id) => SCENES[id].ms, framed: (id) => !!SCENES[id].framed };
 })();
 
+// Farah as a puppet: which pose, where her eyes go, what she wears, how she moves. Shared by every place she lives in.
+// The files are joined into one scope, so each place supplies these itself:
+//   calm.matches  whether to skip motion        onScreen()       whether anyone can see her
+//   paint()       draw compose() somewhere      drawBody()       put her at body.pos, turned by bent()
+//   bounds()      [[minX, maxX], [minY, maxY]]  keepPlace(pos)   she was put down or landed here
+//   hitWall()     she is about to bounce        caretPoint(field)  where the text caret is
+//   update()      choose the look again         maySay(occasion), hush(), describe(), hijri(day)
+
+const SIZE = 96;
+const IDLE_MS = 4 * 60 * 1000;
+const LONG_TASK_MS = 20 * 1000;
+const READ_MS = 4000; // how long she keeps watching the text after the last key
+const GLANCE_MS = 2500; // how long she watches the mouse before losing interest
+const GLANCE_EVERY = [25 * 1000, 50 * 1000]; // shortest and longest wait before she looks at the mouse again
+const IDLE_EVERY = [45 * 1000, 90 * 1000]; // the same for the little idle scenes
+const EFFORT_EVERY = [25 * 1000, 40 * 1000]; // and for the effort scenes, while a thought takes long
+const REST_MS = 15 * 1000; // no idle scene this soon after typing or after a new mood
+
+// ---------- Animation ----------
+const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0, cover: true };
+const worn = { from: [1, 0, 0], old: null, now: null, t: 1 }; // the accessory, and the fit it changes from
+const eyes = { x: 0, y: 0, w: 0 }; // where the eyes are now: direction, and how far they left the mood's own look
+
+const fitNow = () => { const to = WEAR.wear(worn.now, 0).fit, e = worn.t * worn.t * (3 - 2 * worn.t); return worn.from.map((v, i) => v + (to[i] - v) * e); };
+// The old accessory shrinks away, then the new one pops in
+const turn = { away: false, t: 0 }; // t: 0 facing you, 1 back turned
+const FACE_ONLY = ['sunglasses', 'eid']; // accessories with a front layer that can't be seen from behind
+const scenery = { list: [], framed: false, o: 0 }; // the props of the scene on screen, and how visible they are
+
+// Matrices are [a, b, c, d, e, f], as in SVG
+const times = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+const shift = (x, y) => [1, 0, 0, 1, x, y];
+const scaleAt = (x, y, sx, sy = sx) => [sx, 0, 0, sy, x - x * sx, y - y * sy];
+const INK = '#141413';
+
+// Everything on screen at this moment, from back to front: groups of { m: matrix, o: opacity, paths: [{ d, fill }] }
+function compose() {
+  const { t, take } = anim, groups = [];
+  const add = (m, paths, o = 1) => groups.push({ m, o, paths: paths.filter((p) => p.d) });
+  const cover = t < 1 && anim.cover ? Math.max(0, 1 - Math.abs(t - 0.38) / 0.22) * 0.9 : 0; // half-blink while the gaze jumps
+  const f = FACE.draw(FACE.blink(FACE.gaze(FACE.mix(anim.from, anim.to, t), eyes), Math.max(cover, anim.shut)), take);
+  const changing = worn.t < 0.35, { layers, pin: [px, py], mark: aside } = WEAR.wear(changing ? worn.old : worn.now, take);
+  const size = worn.t >= 1 ? 1 : changing ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
+  const behind = turn.t > 0.5, side = Math.max(0.04, Math.abs(Math.cos(Math.PI * turn.t * turn.t * (3 - 2 * turn.t))));
+  // The fit makes room for hats, and the head bobs as the mood changes
+  const head = times(times(WEAR.fitOf(fitNow()), scaleAt(505, 0, side, 1)), shift(0, Math.sin(Math.PI * t) * 9));
+  // The face turns a little inside the hijab, which reads better than pupils alone at this size
+  const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
+  const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
+
+  outfit(head, layers.back);
+  add(head, [{ d: f.paper, fill: '#FAF9F5' }]);
+  if (behind) {
+    const { cloth, lines } = FACE.back(take);
+    add(head, [{ d: cloth, fill: worn.now === 'eid' ? '#788C5D' : '#FAF9F5' }, { d: lines, fill: INK }]);
+  } else {
+    outfit(head, layers.mid);
+    add(head, [{ d: f.hijab, fill: INK }]);
+    add(features, [{ d: f.cheeks, fill: f.cheekFill }, ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: '#B8606A' }, { d: f.inner, fill: f.innerFill }]);
+    outfit(features, layers.skin);
+  }
+  if (!behind || !FACE_ONLY.includes(worn.now)) outfit(head, layers.front);
+  if (behind) return groups;
+  const leaving = t < 0.3, mark = FACE.marks(leaving ? anim.fromId : anim.toId, take), [x, y] = mark.at;
+  const pop = leaving ? 1 - t / 0.3 : Math.max(0, FACE.spring(FACE.span(t, 0.5, 1)));
+  const [mx, my] = y < 400 ? aside : [0, 0]; // marks in the air step aside for a hat, marks on the cheeks stay
+  if (pop >= 0.08) add(times(times(head, shift(mx, my)), scaleAt(x, y, pop)), [{ d: mark.ink, fill: INK }, { d: mark.drop, fill: '#6A9BCC' }]);
+  if (scenery.o > 0) add(scenery.framed ? shift(0, 0) : head, scenery.list, scenery.o);
+  return groups;
+}
+
+function show(id, scene = false) {
+  const to = FACE.POSES[id] || (scene && FACE.EXTRAS[id]);
+  if (!to) return show('neutral');
+  if (id === anim.toId) return;
+  // Start from whatever is on screen, so a change mid-change never jumps
+  anim.from = FACE.mix(anim.from, anim.to, anim.t);
+  anim.fromId = anim.toId;
+  anim.to = to;
+  anim.cover = !scene; // scenes change pose too often to blink every time
+  anim.toId = id;
+  anim.t = calm.matches ? 1 : 0;
+  describe();
+  if (calm.matches) paint();
+}
+function wear(id) {
+  if (id === worn.now) return;
+  worn.from = fitNow();
+  worn.old = worn.now;
+  worn.now = id;
+  worn.t = calm.matches ? 1 : 0;
+  describe();
+  if (calm.matches) paint();
+}
+const between = ([min, max]) => min + Math.random() * (max - min);
+
+// ---------- Gaze: she always watches the caret while you type, and the mouse only now and then. This part only reads positions. ----------
+const target = { x: 0, y: 0, field: null, moved: false, until: 0, next: 0 };
+const aim = { x: 0, y: 0 };
+let typedAt = -Infinity;
+// The mouse moved to x, y. She only sometimes cares.
+function glance(x, y) {
+  const now = performance.now();
+  if (now >= target.until && now >= target.next) {
+    target.field = null;
+    target.until = now + GLANCE_MS;
+    target.next = target.until + between(GLANCE_EVERY);
+  }
+  if (now < target.until && !target.field) Object.assign(target, { x, y, moved: true });
+}
+// Moves the eyes one step and says whether anything changed
+function stepEyes(now, dt, scene) {
+  if (scene) {
+    if (scene.eyes) Object.assign(aim, { x: scene.eyes.x, y: scene.eyes.y });
+  } else if (target.moved) {
+    target.moved = false;
+    const [x, y] = target.field ? caretPoint(target.field) : [target.x, target.y];
+    const dx = x - body.pos[0] - SIZE / 2, dy = y - body.pos[1] - SIZE / 2;
+    const reach = Math.max(SIZE * 1.5, Math.hypot(dx, dy));
+    aim.x = dx / reach;
+    aim.y = dy / reach;
+  }
+  const w = scene ? (scene.eyes ? scene.eyes.w : 0) : now < target.until ? FACE.follow(anim.toId) : 0;
+  if (Math.abs(aim.x - eyes.x) + Math.abs(aim.y - eyes.y) + Math.abs(w - eyes.w) < 0.01) return false;
+  const k = 1 - Math.exp(-dt / 80);
+  eyes.x += (aim.x - eyes.x) * k;
+  eyes.y += (aim.y - eyes.y) * k;
+  eyes.w += (w - eyes.w) * k;
+  return true;
+}
+
+// ---------- Playing the scenes ----------
+let idle = null; // { id, ms, over }: the scene, how far it is, and the mood it interrupts
+let nextIdle = performance.now() + between(IDLE_EVERY) / 2, nextEffort = 0, moodAt = performance.now();
+const played = { idle: null, effort: null }; // the last of each kind, so none repeats right away
+let lastMood = 'neutral'; // of the last tagged reply, even after a new message
+let mood = 'neutral', tagged = false, shown = 'neutral', working = false, streamStart = 0; // what the reply asks for, and what she shows
+let active = Date.now(), preview = null, tryOn = null;
+function startIdle(kind, id) {
+  played[kind] = id;
+  idle = { id, ms: 0, over: shown };
+  Object.assign(scenery, { list: [], framed: PLAYS.framed(id), o: 1 });
+  if (kind !== 'idle') maySay(kind);
+  else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
+}
+function stopIdle() {
+  idle = null;
+  target.moved = false;
+  nextIdle = performance.now() + between(IDLE_EVERY);
+  nextEffort = performance.now() + between(EFFORT_EVERY);
+}
+// Plain replies are where serious subjects land, so a tagged neutral keeps her still, and so does concerned
+const mayIdle = (now) => !turn.away && now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !preview && !tryOn && !working
+  && !['concerned', 'sleepy', 'offended'].includes(shown) && !(tagged && mood === 'neutral');
+// She only looks focused once a thought is long. If the talk was heavy, she just works.
+const mayStrain = (now) => !turn.away && shown === 'focused' && working && now > nextEffort && now - moodAt > 1500 && now - typedAt > READ_MS && now > target.until
+  && body.mode === 'rest' && !preview && !tryOn && lastMood !== 'concerned';
+function playNext(kind) {
+  const rest = PLAYS.fitting(PLAYS[kind], worn.now).filter((id) => id !== played[kind]);
+  startIdle(kind, rest[Math.floor(Math.random() * rest.length)]);
+}
+let last = performance.now(), boil = 0, blinkAt = last + 2500;
+// One step of the animation, about 30 times a second
+function tick() {
+  const now = performance.now(), dt = Math.min(100, now - last);
+  last = now;
+  if (calm.matches || !onScreen()) return;
+  let dirty = false;
+  if (anim.t < 1) { anim.t = Math.min(1, anim.t + dt / 560); blinkAt = Math.max(blinkAt, now + 900); dirty = true; }
+  if (worn.t < 1) { worn.t = Math.min(1, worn.t + dt / 520); dirty = true; }
+  const facing = turn.away ? 1 : 0;
+  if (turn.t !== facing) { turn.t = facing ? Math.min(1, turn.t + dt / 520) : Math.max(0, turn.t - dt / 520); dirty = true; }
+  const b = (now - blinkAt) / 190, shut = b > 0 && b < 1 ? Math.sin(Math.PI * b) : 0;
+  if (b >= 1) blinkAt = now + 2200 + Math.random() * 3200;
+  if (shut !== anim.shut) { anim.shut = shut; dirty = true; }
+  if ((boil += dt) > 230) { boil = 0; anim.take = 1 - anim.take; dirty = true; }
+  if (!idle && mayStrain(now)) playNext('effort');
+  else if (!idle && mayIdle(now)) playNext('idle');
+  let scene = null;
+  if (idle && (idle.ms += dt) >= PLAYS.ms(idle.id)) { stopIdle(); update(); }
+  if (idle) {
+    scene = PLAYS.at(idle.id, idle.ms, anim.take);
+    show(scene.look, true);
+    scenery.list = scene.props;
+    dirty = true;
+  } else if (scenery.o > 0) {
+    scenery.o = Math.max(0, scenery.o - dt / 200);
+    dirty = true;
+  }
+  if (stepEyes(now, dt, scene)) dirty = true;
+  if (dirty) paint();
+}
+
+// ---------- Weight: she trails behind the hand, tilts as she moves, slides when thrown and bounces off the window ----------
+const PULL = 400, DRAG = 24.5; // spring towards the goal; less drag overshoots more
+const SLIDE = 2.2; // how fast a throw loses speed
+const BOUNCE = 0.55; // share of the speed kept after hitting an edge
+const TOP_SPEED = 3800; // px per second
+const WILD_SPEED = 1200; // faster than this makes her dizzy little by little
+const THROW_SPEED = 220; // slower than this is putting her down, not throwing her
+// mode: rest (goal is her place), held (goal follows the hand) or thrown (no goal)
+const body = { mode: 'rest', pos: [0, 0], speed: [0, 0], goal: [0, 0], tilt: 0, spin: 0, squash: [0, 0], whirl: 0, frame: 0, at: 0 };
+
+// How the body is turned and squashed right now
+const bent = () => { const [sx, sy] = body.squash; return body.frame ? { tilt: body.tilt, sx: 1 - sx + sy * 0.6, sy: 1 - sy + sx * 0.6 } : { tilt: 0, sx: 1, sy: 1 }; };
+const within = (v, [min, max]) => Math.min(Math.max(min, v), max);
+// Put her exactly on the goal, with no motion left
+function settle() {
+  cancelAnimationFrame(body.frame);
+  Object.assign(body, { mode: body.mode === 'held' ? 'held' : 'rest', pos: [...body.goal], speed: [0, 0], tilt: 0, spin: 0, squash: [0, 0], whirl: 0, frame: 0 });
+  drawBody();
+}
+function wake() {
+  if (calm.matches) return settle();
+  if (body.frame || (body.pos[0] === body.goal[0] && body.pos[1] === body.goal[1])) return;
+  body.at = performance.now();
+  body.frame = requestAnimationFrame(move);
+}
+function stepBody(dt) {
+  const { pos, speed, goal, squash } = body, walls = bounds();
+  for (const i of [0, 1]) {
+    if (body.mode === 'thrown') speed[i] *= Math.exp(-SLIDE * dt);
+    else speed[i] += ((goal[i] - pos[i]) * PULL - speed[i] * DRAG) * dt;
+    pos[i] += speed[i] * dt;
+    squash[i] *= Math.exp(-11 * dt);
+    const inside = within(pos[i], walls[i]);
+    if (body.mode === 'thrown' && inside !== pos[i]) {
+      if ((pos[i] - inside) * speed[i] > 0) {
+        hitWall();
+        squash[i] = Math.max(squash[i], Math.min(0.28, Math.abs(speed[i]) / 5000));
+        body.spin += (i ? speed[0] : -speed[1]) * 0.12;
+        speed[i] *= -BOUNCE;
+      }
+      pos[i] = inside;
+    }
+  }
+  const pace = Math.hypot(...speed);
+  body.whirl = body.mode === 'rest' ? 0 : Math.max(0, body.whirl + (pace > WILD_SPEED ? pace / WILD_SPEED : -0.6) * dt);
+  const lean = Math.max(-24, Math.min(24, speed[0] * 0.016));
+  body.spin += ((lean - body.tilt) * 170 - body.spin * 11) * dt;
+  body.tilt += body.spin * dt;
+}
+function move(now) {
+  // Small fixed steps, so she behaves the same on slow and fast screens
+  for (let left = Math.min(0.064, Math.max(0, now - body.at) / 1000); left > 0; left -= 0.004) stepBody(Math.min(left, 0.004));
+  body.at = now;
+  if (body.whirl > 1.1) { body.whirl = 0; if (!turn.away) startIdle('dizzy', 'dizzy'); }
+  const slow = Math.hypot(...body.speed) < 8, level = Math.abs(body.tilt) < 0.4 && Math.abs(body.spin) < 6;
+  if (body.mode === 'thrown' && slow) {
+    body.mode = 'rest';
+    keepPlace(body.goal = body.pos.map(Math.round));
+  }
+  if (slow && level && Math.max(...body.squash) < 0.01 && Math.hypot(body.goal[0] - body.pos[0], body.goal[1] - body.pos[1]) < 0.5) return settle();
+  body.frame = requestAnimationFrame(move);
+  drawBody();
+}
+
+// A look that wins over the mood for a moment
+let reaction = { id: null, until: 0 };
+function react(id, ms) {
+  reaction = { id, until: Date.now() + ms };
+  setTimeout(update, ms + 50);
+  update();
+}
+// Every poke in a row annoys her more. After the last step she turns her back until you send a message.
+const POKES = [['offended', 1500], ['skeptical', 2000], ['eye_roll', 2300], ['stubborn', 2600]];
+const POKE_MS = 5000; // a longer pause starts over
+let pokes = 0, pokedAt = 0;
+function turnAway(away) {
+  if (turn.away === away) return;
+  turn.away = away;
+  pokes = 0;
+  if (idle) stopIdle();
+  if (away) maySay('away');
+  else hush();
+  if (calm.matches) { turn.t = away ? 1 : 0; paint(); }
+  describe();
+}
+function poke() {
+  if (turn.away || lastMood === 'concerned') return;
+  const now = Date.now();
+  pokes = now - pokedAt < POKE_MS ? pokes + 1 : 1;
+  pokedAt = now;
+  if (pokes > POKES.length) { reaction.until = 0; turnAway(true); }
+  else react(...POKES[pokes - 1]);
+}
+// Slow strokes over her head, back and forth, make her melt. Crossing over her on the way somewhere does not count.
+const STROKE = { slowest: 25, fastest: 520, length: SIZE * 2.2 }; // px per second, and px of stroking it takes
+const stroke = { x: 0, y: 0, at: 0, far: 0 };
+function strokeTo(px, py) {
+  const now = performance.now(), dt = now - stroke.at, far = Math.hypot(px - stroke.x, py - stroke.y), pace = far / dt * 1000;
+  Object.assign(stroke, { x: px, y: py, at: now });
+  if (grab || turn.away || dt > 400 || pace > STROKE.fastest) { stroke.far = 0; return; }
+  if (pace > STROKE.slowest) stroke.far += far;
+  if (stroke.far < STROKE.length) return;
+  const petted = reaction.id === 'fond' && reaction.until > Date.now();
+  if (!petted) { react('fond', 2200); maySay('petted'); }
+  else if (reaction.until < Date.now() + 1500) react('fond', 2200);
+}
+
+// ---------- The hand: press, drag and let go ----------
+let grab = null;
+function take() {
+  body.mode = 'held';
+  if (idle) stopIdle();
+}
+function press(px, py) {
+  const [x, y] = body.pos;
+  grab = { dx: px - x, dy: py - y, x: px, y: py };
+  if (body.mode === 'thrown') { body.goal = [x, y]; take(); } // caught in the air
+}
+function dragTo(px, py) {
+  if (!grab || (body.mode !== 'held' && Math.hypot(px - grab.x, py - grab.y) < 5)) return;
+  if (body.mode !== 'held') take();
+  body.goal = [px - grab.dx, py - grab.dy];
+  wake();
+}
+// clicked: the button came up by itself, so a press that never moved is a poke
+function letGo(clicked) {
+  if (!grab) return;
+  if (body.mode === 'held') {
+    const speed = Math.hypot(...body.speed);
+    if (speed > THROW_SPEED) {
+      body.mode = 'thrown';
+      body.speed = body.speed.map((v) => v * Math.min(1, TOP_SPEED / speed));
+    } else {
+      body.mode = 'rest';
+      body.goal = body.goal.map((v, i) => Math.round(within(v, bounds()[i])));
+      keepPlace(body.goal);
+      wake();
+    }
+  } else if (clicked) {
+    poke();
+  }
+  grab = null;
+  update();
+}
+
+// ---------- What she shows: a reaction, then a preview, then the work, then the mood ----------
+function setLook(dressed) {
+  const now = Date.now();
+  const id = now < reaction.until ? reaction.id
+    : preview ? preview
+    : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
+    : now - active > IDLE_MS ? 'sleepy'
+    : FACE.POSES[mood] ? mood : 'neutral';
+  if (id !== shown) { shown = id; moodAt = performance.now(); }
+  if (idle && (idle.over !== shown || (idle.id !== 'dizzy' && typedAt > performance.now() - 1500))) stopIdle();
+  if (!idle) show(shown);
+  // A costume is wrong when someone is having a bad time
+  wear(shown === 'concerned' ? null : tryOn || dressed);
+}
+
+// ---------- What to wear: dates first, then the sky, then hours ----------
+// Easter Sunday for a year, since Carnival moves with it
+const easter = (y) => {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const e = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - d - (c % 4)) % 7, f = d + e - 7 * Math.floor((a + 11 * d + 22 * e) / 451) + 114;
+  return new Date(y, Math.floor(f / 31) - 1, f % 31 + 1);
+};
+// birthday is month * 100 + day, or 0 when it is not set. sky is an accessory id or null.
+// hijri(day) comes from the host: the Islamic month * 100 + day in the Umm al-Qura calendar, which can differ from local moon sighting by a day.
+function pickFor(now, birthday, sky) {
+  const y = now.getFullYear(), md = (now.getMonth() + 1) * 100 + now.getDate(), hour = now.getHours(), weekday = now.getDay();
+  const day = new Date(y, now.getMonth(), now.getDate(), 12), toEaster = Math.round((easter(y) - day) / 864e5 + 0.5);
+  const moon = hijri(day), ramadan = Math.floor(moon / 100) === 9;
+  if (md === birthday) return 'party';
+  if ((moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213)) return 'eid';
+  if (ramadan && (hour >= 18 || hour < 6)) return 'lantern';
+  if (md === 1231 || md === 101) return 'sparkler';
+  if (toEaster >= 47 && toEaster <= 50) return 'feathers';
+  if (md === 320) return 'frog';
+  if (md === 401) return 'moustache';
+  if (md === 1031) return 'witch';
+  if (now.getDate() === 13 && weekday === 5) return 'cat';
+  if (md >= 612 && md <= 629) return 'straw';
+  if (md >= 1213 && md <= 1225) return 'antlers';
+  if (hour < 6) return 'nightcap';
+  if (sky) return sky;
+  if (hour < 10 && !ramadan) return 'coffee';
+  if (weekday % 6 === 0 && hour >= 10 && hour < 18) return 'sunglasses';
+  return null;
+}
+
+// Farah on claude.ai: reads the page, places her beside the composer and draws her as SVG.
+
+const NAME = 'Farah';
+
+// Everything that depends on claude.ai's markup. If the site changes, fix it here.
+const SEL = {
+  composer: '[contenteditable="true"][aria-label*="prompt"], [contenteditable="true"][role="textbox"], [contenteditable="true"].ProseMirror',
+  streaming: 'button[aria-label="Stop response"], [data-is-streaming="true"]',
+  sent: '[data-testid="user-message"]',
+  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble',
+  homeLink: 'a[href="/new"], a[href="/"]'
+};
+
 // ---------- Balloon: the speech bubble's shape, in the same cut paper and brush as the face ----------
 const BALLOON = (() => {
   const { brush, blob } = FACE.tools, K = 860 / 96; // the brush works in the face's units, the balloon in px
@@ -688,25 +1069,32 @@ Object.assign(host.style, {
   position: 'fixed', left: '0', top: '0', width: SIZE + 'px', height: SIZE + 'px', zIndex: '40', display: 'none',
   borderRadius: SIZE / 4 + 'px', background: '#D97757', overflow: 'hidden', cursor: 'grab', touchAction: 'none', userSelect: 'none'
 });
-const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, fill: '#141413', role: 'img' });
-const stage = svgEl('g', {}, svg), head = svgEl('g', {}, stage); // the stage makes room for hats
-const outfit = { back: svgEl('g', {}, head) };
-const part = {};
-const features = svgEl('g', {}), cloth = svgEl('path', {}); // cloth covers the face opening when her back is turned
-for (const [name, fill] of [['paper', '#FAF9F5'], ['hijab'], ['cheeks'], ['nose'], ['eyes'], ['brows'], ['lips', '#B8606A'], ['inner']]) {
-  part[name] = svgEl('path', fill ? { fill } : {}, name === 'paper' || name === 'hijab' ? head : features);
-  if (name === 'paper') { outfit.mid = svgEl('g', {}, head); head.append(cloth); }
-}
-outfit.skin = svgEl('g', {}, features);
-head.append(features);
-outfit.front = svgEl('g', {}, head);
-const markGroup = svgEl('g', {}, head);
-const markInk = svgEl('path', {}, markGroup);
-const markDrop = svgEl('path', { fill: '#6A9BCC' }, markGroup);
-const props = svgEl('g', {}, head);
-props.style.transition = 'opacity 0.2s';
+const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, role: 'img' });
 host.append(svg);
 document.body.append(host);
+function paint() {
+  const groups = compose();
+  while (svg.childElementCount > groups.length) svg.lastChild.remove();
+  while (svg.childElementCount < groups.length) svgEl('g', {}, svg);
+  groups.forEach(({ m, o, paths }, i) => {
+    const g = svg.children[i];
+    g.setAttribute('transform', `matrix(${m.map((v) => v.toFixed(4)).join(' ')})`);
+    g.setAttribute('opacity', o);
+    while (g.childElementCount > paths.length) g.lastChild.remove();
+    while (g.childElementCount < paths.length) svgEl('path', {}, g);
+    paths.forEach((p, k) => { g.children[k].setAttribute('d', p.d); g.children[k].setAttribute('fill', p.fill); });
+  });
+  placeBubble();
+}
+function drawBody() {
+  const [x, y] = body.pos, { tilt, sx, sy } = bent(), still = !body.frame;
+  host.style.transform = `translate(${still ? Math.round(x) : x.toFixed(2)}px, ${still ? Math.round(y) : y.toFixed(2)}px)`
+    + (still ? '' : ` rotate(${tilt.toFixed(2)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`);
+  placeBubble();
+}
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const onScreen = () => !document.hidden && host.style.display !== 'none';
+const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'back turned' : 'mood: ' + shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
 // ---------- Speech bubble: a short line, rarely ----------
 // What she says is in Brazilian Portuguese, on purpose. The rest of the script stays in English.
@@ -782,107 +1170,22 @@ function say(line) {
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
 function maySay(occasion) {
-  if (!bubbles || hidden || document.hidden || lastMood === 'concerned' || (tagEl && mood === 'neutral')) return;
+  if (!bubbles || hidden || link.out || document.hidden || lastMood === 'concerned' || (tagged && mood === 'neutral')) return;
   if (Date.now() - GM_getValue('spokeAt', 0) < SPEAK_EVERY || Math.random() > SPEAK_CHANCE) return;
   GM_setValue('spokeAt', Date.now());
   const lines = LINES[occasion].filter((line) => line !== lastLine);
   say(lines[Math.floor(Math.random() * lines.length)]);
 }
 
-// ---------- Animation ----------
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0, cover: true };
-const worn = { from: [1, 0, 0], old: null, now: null, t: 1 }; // the accessory, and the fit it changes from
-const eyes = { x: 0, y: 0, w: 0 }; // where the eyes are now: direction, and how far they left the mood's own look
+// ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
+// Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
+const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null) };
+let hidden = GM_getValue('hidden', false);
 
-const fitNow = () => { const to = WEAR.wear(worn.now, 0).fit, e = worn.t * worn.t * (3 - 2 * worn.t); return worn.from.map((v, i) => v + (to[i] - v) * e); };
-// The old accessory shrinks away, then the new one pops in
-const turn = { away: false, t: 0 }; // t: 0 facing you, 1 back turned
-const FACE_ONLY = ['sunglasses', 'eid']; // accessories with a front layer that can't be seen from behind
-function dress(take) {
-  const leaving = worn.t < 0.35, { layers, pin: [x, y], mark } = WEAR.wear(leaving ? worn.old : worn.now, take);
-  const pop = worn.t >= 1 ? 1 : leaving ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
-  for (const name in outfit) {
-    const g = outfit[name], list = layers[name];
-    while (g.childElementCount > list.length) g.lastChild.remove();
-    while (g.childElementCount < list.length) svgEl('path', {}, g);
-    list.forEach((p, i) => { g.children[i].setAttribute('d', p.d); g.children[i].setAttribute('fill', p.fill); });
-    g.setAttribute('transform', `translate(${x} ${y}) scale(${pop < 0.08 ? 0 : pop.toFixed(3)}) translate(${-x} ${-y})`);
-  }
-  const behind = turn.t > 0.5, side = Math.max(0.04, Math.abs(Math.cos(Math.PI * turn.t * turn.t * (3 - 2 * turn.t))));
-  stage.setAttribute('transform', `${WEAR.fitOf(fitNow())} translate(505 0) scale(${side.toFixed(3)} 1) translate(-505 0)`);
-  for (const g of [features, markGroup, props, outfit.mid]) g.style.display = behind ? 'none' : '';
-  outfit.front.style.display = behind && FACE_ONLY.includes(worn.now) ? 'none' : '';
-  cloth.style.display = behind ? '' : 'none';
-  if (behind) {
-    const { cloth: d, lines } = FACE.back(take);
-    cloth.setAttribute('d', d);
-    cloth.setAttribute('fill', worn.now === 'eid' ? '#788C5D' : '#FAF9F5');
-    part.hijab.setAttribute('d', lines);
-  }
-  return mark;
-}
-
-function paint() {
-  const { t, take } = anim;
-  const cover = t < 1 && anim.cover ? Math.max(0, 1 - Math.abs(t - 0.38) / 0.22) * 0.9 : 0; // half-blink while the gaze jumps
-  const f = FACE.draw(FACE.blink(FACE.gaze(FACE.mix(anim.from, anim.to, t), eyes), Math.max(cover, anim.shut)), take);
-  for (const name in part) part[name].setAttribute('d', f[name]);
-  part.cheeks.setAttribute('fill', f.cheekFill);
-  part.inner.setAttribute('fill', f.innerFill);
-  // The face turns a little inside the hijab, which reads better than pupils alone at this size
-  features.setAttribute('transform', `translate(${(eyes.x * eyes.w * 13).toFixed(1)} ${(eyes.y * eyes.w * 9).toFixed(1)})`);
-  const aside = dress(take);
-  placeBubble();
-  const leaving = t < 0.3, mark = FACE.marks(leaving ? anim.fromId : anim.toId, take), [x, y] = mark.at;
-  const pop = leaving ? 1 - t / 0.3 : Math.max(0, FACE.spring(FACE.span(t, 0.5, 1)));
-  markInk.setAttribute('d', mark.ink);
-  markDrop.setAttribute('d', mark.drop);
-  const [mx, my] = y < 400 ? aside : [0, 0]; // marks in the air step aside for a hat, marks on the cheeks stay
-  markGroup.setAttribute('transform', `translate(${x + mx} ${y + my}) scale(${pop < 0.08 ? 0 : pop.toFixed(3)}) translate(${-x} ${-y})`);
-  head.setAttribute('transform', `translate(0 ${(Math.sin(Math.PI * t) * 9).toFixed(1)})`);
-}
-
-function show(id, scene = false) {
-  const to = FACE.POSES[id] || (scene && FACE.EXTRAS[id]);
-  if (!to) return show('neutral');
-  if (id === anim.toId) return;
-  // Start from whatever is on screen, so a change mid-change never jumps
-  anim.from = FACE.mix(anim.from, anim.to, anim.t);
-  anim.fromId = anim.toId;
-  anim.to = to;
-  anim.cover = !scene; // scenes change pose too often to blink every time
-  anim.toId = id;
-  anim.t = calm.matches ? 1 : 0;
-  describe();
-  if (calm.matches) paint();
-}
-function wear(id) {
-  if (id === worn.now) return;
-  worn.from = fitNow();
-  worn.old = worn.now;
-  worn.now = id;
-  worn.t = calm.matches ? 1 : 0;
-  describe();
-  if (calm.matches) paint();
-}
-const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'back turned' : 'mood: ' + shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
-
-const between = ([min, max]) => min + Math.random() * (max - min);
-
-// ---------- Gaze: she always watches the caret while you type, and the mouse only now and then. This part only reads positions. ----------
-const target = { x: 0, y: 0, field: null, moved: false, until: 0, next: 0 };
-const aim = { x: 0, y: 0 };
-let typedAt = -Infinity;
+// ---------- Eyes: the mouse and the caret. This part only reads positions. ----------
 addEventListener('pointermove', (e) => {
   if (!e.movementX && !e.movementY) return; // a page shifting under a still mouse sends moves too
-  const now = performance.now();
-  if (now >= target.until && now >= target.next) {
-    target.field = null;
-    target.until = now + GLANCE_MS;
-    target.next = target.until + between(GLANCE_EVERY);
-  }
-  if (now < target.until && !target.field) Object.assign(target, { x: e.clientX, y: e.clientY, moved: true });
+  glance(e.clientX, e.clientY);
 }, { passive: true, capture: true });
 addEventListener('input', (e) => {
   const field = e.target.closest?.(SEL.composer);
@@ -896,98 +1199,6 @@ function caretPoint(field) {
   const r = sel.rangeCount && field.contains(sel.focusNode) ? sel.getRangeAt(0).getBoundingClientRect() : null;
   return r && r.height ? [r.right, r.top + r.height / 2] : [box.left, box.top + box.height / 2]; // an empty line has no caret box
 }
-// Moves the eyes one step and says whether anything changed
-function stepEyes(now, dt, scene) {
-  if (scene) {
-    if (scene.eyes) Object.assign(aim, { x: scene.eyes.x, y: scene.eyes.y });
-  } else if (target.moved) {
-    target.moved = false;
-    const [x, y] = target.field ? caretPoint(target.field) : [target.x, target.y];
-    const dx = x - body.pos[0] - SIZE / 2, dy = y - body.pos[1] - SIZE / 2;
-    const reach = Math.max(SIZE * 1.5, Math.hypot(dx, dy));
-    aim.x = dx / reach;
-    aim.y = dy / reach;
-  }
-  const w = scene ? (scene.eyes ? scene.eyes.w : 0) : now < target.until ? FACE.follow(anim.toId) : 0;
-  if (Math.abs(aim.x - eyes.x) + Math.abs(aim.y - eyes.y) + Math.abs(w - eyes.w) < 0.01) return false;
-  const k = 1 - Math.exp(-dt / 80);
-  eyes.x += (aim.x - eyes.x) * k;
-  eyes.y += (aim.y - eyes.y) * k;
-  eyes.w += (w - eyes.w) * k;
-  return true;
-}
-
-// ---------- Playing the scenes ----------
-let idle = null; // { id, ms, over }: the scene, how far it is, and the mood it interrupts
-let nextIdle = performance.now() + between(IDLE_EVERY) / 2, nextEffort = 0, moodAt = performance.now();
-const played = { idle: null, effort: null }; // the last of each kind, so none repeats right away
-let lastMood = 'neutral'; // of the last tagged reply, even after a new message
-function startIdle(kind, id) {
-  played[kind] = id;
-  idle = { id, ms: 0, over: shown };
-  (PLAYS.framed(id) ? svg : head).append(props);
-  if (kind !== 'idle') maySay(kind);
-  else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
-  props.replaceChildren();
-  props.style.opacity = '1';
-}
-function stopIdle() {
-  idle = null;
-  props.style.opacity = '0';
-  target.moved = false;
-  nextIdle = performance.now() + between(IDLE_EVERY);
-  nextEffort = performance.now() + between(EFFORT_EVERY);
-}
-// Plain replies are where serious subjects land, so a tagged neutral keeps her still, and so does concerned
-const mayIdle = (now) => !turn.away && now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !preview && !tryOn && !working
-  && !['concerned', 'sleepy', 'offended'].includes(shown) && !(tagEl && mood === 'neutral');
-// She only looks focused once a thought is long. If the talk was heavy, she just works.
-const mayStrain = (now) => !turn.away && shown === 'focused' && working && now > nextEffort && now - moodAt > 1500 && now - typedAt > READ_MS && now > target.until
-  && body.mode === 'rest' && !preview && !tryOn && lastMood !== 'concerned';
-function playNext(kind) {
-  const rest = PLAYS.fitting(PLAYS[kind], worn.now).filter((id) => id !== played[kind]);
-  startIdle(kind, rest[Math.floor(Math.random() * rest.length)]);
-}
-function drawProps(list) {
-  while (props.children.length < list.length) svgEl('path', {}, props);
-  [...props.children].forEach((el, i) => {
-    el.setAttribute('d', list[i] ? list[i].d : '');
-    if (list[i]) el.setAttribute('fill', list[i].fill);
-  });
-}
-
-let last = performance.now(), boil = 0, blinkAt = last + 2500;
-setInterval(() => {
-  const now = performance.now(), dt = Math.min(100, now - last);
-  last = now;
-  if (document.hidden || calm.matches || host.style.display === 'none') return;
-  let dirty = false;
-  if (anim.t < 1) { anim.t = Math.min(1, anim.t + dt / 560); blinkAt = Math.max(blinkAt, now + 900); dirty = true; }
-  if (worn.t < 1) { worn.t = Math.min(1, worn.t + dt / 520); dirty = true; }
-  const facing = turn.away ? 1 : 0;
-  if (turn.t !== facing) { turn.t = facing ? Math.min(1, turn.t + dt / 520) : Math.max(0, turn.t - dt / 520); dirty = true; }
-  const b = (now - blinkAt) / 190, shut = b > 0 && b < 1 ? Math.sin(Math.PI * b) : 0;
-  if (b >= 1) blinkAt = now + 2200 + Math.random() * 3200;
-  if (shut !== anim.shut) { anim.shut = shut; dirty = true; }
-  if ((boil += dt) > 230) { boil = 0; anim.take = 1 - anim.take; dirty = true; }
-  if (!idle && mayStrain(now)) playNext('effort');
-  else if (!idle && mayIdle(now)) playNext('idle');
-  let scene = null;
-  if (idle && (idle.ms += dt) >= PLAYS.ms(idle.id)) { stopIdle(); update(); }
-  if (idle) {
-    scene = PLAYS.at(idle.id, idle.ms, anim.take);
-    show(scene.look, true);
-    drawProps(scene.props);
-  }
-  if (stepEyes(now, dt, scene)) dirty = true;
-  if (dirty) paint();
-}, 33);
-
-// ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
-let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', shown = 'neutral', working = false, tagEl = null;
-// Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
-const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null) };
-let hidden = GM_getValue('hidden', false);
 
 const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 150 && r.height > 0 && r.bottom > 0 && r.top < innerHeight; };
 
@@ -1051,10 +1262,10 @@ function composerBox() {
   }
   return { box: box.getBoundingClientRect(), column };
 }
-const edge = (v, size) => Math.min(Math.max(4, v), size - SIZE - 4); // keeps her inside the window
+const bounds = () => [innerWidth, innerHeight].map((size) => [4, Math.max(4, size - SIZE - 4)]); // keeps her inside the window
 function place() {
   if (body.mode !== 'rest') return;
-  const found = hidden ? null : composerBox(), appearing = host.style.display === 'none';
+  const found = hidden || link.out ? null : composerBox(), appearing = host.style.display === 'none';
   host.style.display = found ? 'block' : 'none';
   if (!found) return hush();
   const { box, column } = found, room = (column ? column.right : innerWidth) - box.right;
@@ -1063,7 +1274,7 @@ function place() {
   if (offset) { x = box.right + offset.x; y = box.top + offset.y; }
   else if (room >= SIZE + 24) { x = box.right + 12; y = box.bottom - SIZE; }
   else { x = box.right - SIZE - 8; y = box.top - SIZE - 8; }
-  body.goal = [Math.round(edge(x, innerWidth)), Math.round(edge(y, innerHeight))];
+  body.goal = [x, y].map((v, i) => Math.round(within(v, bounds()[i])));
   if (appearing) settle();
   else wake();
 }
@@ -1074,121 +1285,6 @@ function keepPlace([x, y]) {
   const found = composerBox(), key = offsetKey();
   if (found) GM_setValue(key, offsets[key] = { x: x - found.box.right, y: y - found.box.top });
 }
-
-// ---------- Weight: she trails behind the hand, tilts as she moves, slides when thrown and bounces off the window ----------
-const PULL = 400, DRAG = 24.5; // spring towards the goal; less drag overshoots more
-const SLIDE = 2.2; // how fast a throw loses speed
-const BOUNCE = 0.55; // share of the speed kept after hitting an edge
-const TOP_SPEED = 3800; // px per second
-const WILD_SPEED = 1200; // faster than this makes her dizzy little by little
-const THROW_SPEED = 220; // slower than this is putting her down, not throwing her
-// mode: rest (goal is her place), held (goal follows the hand) or thrown (no goal)
-const body = { mode: 'rest', pos: [0, 0], speed: [0, 0], goal: [0, 0], tilt: 0, spin: 0, squash: [0, 0], whirl: 0, frame: 0, at: 0 };
-
-function drawBody() {
-  const [x, y] = body.pos, [sx, sy] = body.squash;
-  const still = !body.frame;
-  host.style.transform = `translate(${still ? Math.round(x) : x.toFixed(2)}px, ${still ? Math.round(y) : y.toFixed(2)}px)`
-    + (still ? '' : ` rotate(${body.tilt.toFixed(2)}deg) scale(${(1 - sx + sy * 0.6).toFixed(3)}, ${(1 - sy + sx * 0.6).toFixed(3)})`);
-  placeBubble();
-}
-// Put her exactly on the goal, with no motion left
-function settle() {
-  cancelAnimationFrame(body.frame);
-  Object.assign(body, { mode: body.mode === 'held' ? 'held' : 'rest', pos: [...body.goal], speed: [0, 0], tilt: 0, spin: 0, squash: [0, 0], whirl: 0, frame: 0 });
-  drawBody();
-}
-function wake() {
-  if (calm.matches) return settle();
-  if (body.frame || (body.pos[0] === body.goal[0] && body.pos[1] === body.goal[1])) return;
-  body.at = performance.now();
-  body.frame = requestAnimationFrame(move);
-}
-function stepBody(dt) {
-  const { pos, speed, goal, squash } = body, walls = [innerWidth, innerHeight];
-  for (const i of [0, 1]) {
-    if (body.mode === 'thrown') speed[i] *= Math.exp(-SLIDE * dt);
-    else speed[i] += ((goal[i] - pos[i]) * PULL - speed[i] * DRAG) * dt;
-    pos[i] += speed[i] * dt;
-    squash[i] *= Math.exp(-11 * dt);
-    const inside = edge(pos[i], walls[i]);
-    if (body.mode === 'thrown' && inside !== pos[i]) {
-      if ((pos[i] - inside) * speed[i] > 0) {
-        squash[i] = Math.max(squash[i], Math.min(0.28, Math.abs(speed[i]) / 5000));
-        body.spin += (i ? speed[0] : -speed[1]) * 0.12;
-        speed[i] *= -BOUNCE;
-      }
-      pos[i] = inside;
-    }
-  }
-  const pace = Math.hypot(...speed);
-  body.whirl = body.mode === 'rest' ? 0 : Math.max(0, body.whirl + (pace > WILD_SPEED ? pace / WILD_SPEED : -0.6) * dt);
-  const lean = Math.max(-24, Math.min(24, speed[0] * 0.016));
-  body.spin += ((lean - body.tilt) * 170 - body.spin * 11) * dt;
-  body.tilt += body.spin * dt;
-}
-function move(now) {
-  // Small fixed steps, so she behaves the same on slow and fast screens
-  for (let left = Math.min(0.064, Math.max(0, now - body.at) / 1000); left > 0; left -= 0.004) stepBody(Math.min(left, 0.004));
-  body.at = now;
-  if (body.whirl > 1.1) { body.whirl = 0; if (!turn.away) startIdle('dizzy', 'dizzy'); }
-  const slow = Math.hypot(...body.speed) < 8, level = Math.abs(body.tilt) < 0.4 && Math.abs(body.spin) < 6;
-  if (body.mode === 'thrown' && slow) {
-    body.mode = 'rest';
-    keepPlace(body.goal = body.pos.map(Math.round));
-  }
-  if (slow && level && Math.max(...body.squash) < 0.01 && Math.hypot(body.goal[0] - body.pos[0], body.goal[1] - body.pos[1]) < 0.5) return settle();
-  body.frame = requestAnimationFrame(move);
-  drawBody();
-}
-
-// A look that wins over the mood for a moment
-let reaction = { id: null, until: 0 };
-function react(id, ms) {
-  reaction = { id, until: Date.now() + ms };
-  setTimeout(update, ms + 50);
-  update();
-}
-// Every poke in a row annoys her more. After the last step she turns her back until you send a message.
-const POKES = [['offended', 1500], ['skeptical', 2000], ['eye_roll', 2300], ['stubborn', 2600]];
-const POKE_MS = 5000; // a longer pause starts over
-let pokes = 0, pokedAt = 0;
-function turnAway(away) {
-  if (turn.away === away) return;
-  turn.away = away;
-  pokes = 0;
-  if (idle) stopIdle();
-  if (away) maySay('away');
-  else hush();
-  if (calm.matches) { turn.t = away ? 1 : 0; paint(); }
-  describe();
-}
-function poke() {
-  if (turn.away || lastMood === 'concerned') return;
-  const now = Date.now();
-  pokes = now - pokedAt < POKE_MS ? pokes + 1 : 1;
-  pokedAt = now;
-  if (pokes > POKES.length) { reaction.until = 0; turnAway(true); }
-  else react(...POKES[pokes - 1]);
-}
-// Sending a message is the apology. The key also covers a message sent while a reply is still coming.
-addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.closest?.(SEL.composer)?.textContent.trim()) turnAway(false);
-}, { passive: true, capture: true });
-
-// Slow strokes over her head, back and forth, make her melt. Crossing over her on the way somewhere does not count.
-const STROKE = { slowest: 25, fastest: 520, length: SIZE * 2.2 }; // px per second, and px of stroking it takes
-const stroke = { x: 0, y: 0, at: 0, far: 0 };
-host.addEventListener('pointermove', (e) => {
-  const now = performance.now(), dt = now - stroke.at, far = Math.hypot(e.clientX - stroke.x, e.clientY - stroke.y), pace = far / dt * 1000;
-  Object.assign(stroke, { x: e.clientX, y: e.clientY, at: now });
-  if (grab || turn.away || dt > 400 || pace > STROKE.fastest) { stroke.far = 0; return; }
-  if (pace > STROKE.slowest) stroke.far += far;
-  if (stroke.far < STROKE.length) return;
-  const petted = reaction.id === 'fond' && reaction.until > Date.now();
-  if (!petted) { react('fond', 2200); maySay('petted'); }
-  else if (reaction.until < Date.now() + 1500) react('fond', 2200);
-});
 
 // ---------- Draft: reacts to how you write. The text is read on this page only, and nothing of it is stored or sent. ----------
 const LONG_DRAFT = 600; // characters
@@ -1214,56 +1310,27 @@ function readDraft() {
   else if (text.length > LONG_DRAFT && fresh && reaction.until < Date.now() + 1000) react('focused', READ_MS);
 }
 
-let grab = null;
-function take() {
-  body.mode = 'held';
-  if (idle) stopIdle();
-  host.style.cursor = 'grabbing';
-}
+// Sending a message is the apology. The key also covers a message sent while a reply is still coming.
+addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.closest?.(SEL.composer)?.textContent.trim()) turnAway(false);
+}, { passive: true, capture: true });
+
+// ---------- Pointer ----------
+const holding = () => { host.style.cursor = body.mode === 'held' ? 'grabbing' : 'grab'; };
 host.addEventListener('pointerdown', (e) => {
   if (e.button) return;
-  const [x, y] = body.pos;
-  grab = { dx: e.clientX - x, dy: e.clientY - y, x: e.clientX, y: e.clientY };
-  if (body.mode === 'thrown') { body.goal = [x, y]; take(); } // caught in the air
+  press(e.clientX, e.clientY);
   host.setPointerCapture(e.pointerId);
   e.preventDefault(); // keep the caret in the composer
+  holding();
 });
 host.addEventListener('pointermove', (e) => {
-  if (!grab || (body.mode !== 'held' && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 5)) return;
-  if (body.mode !== 'held') take();
-  body.goal = [e.clientX - grab.dx, e.clientY - grab.dy];
-  wake();
+  strokeTo(e.clientX, e.clientY);
+  dragTo(e.clientX, e.clientY);
+  holding();
 });
-const drop = (e) => {
-  if (!grab) return;
-  if (body.mode === 'held') {
-    const speed = Math.hypot(...body.speed);
-    if (speed > THROW_SPEED) {
-      body.mode = 'thrown';
-      body.speed = body.speed.map((v) => v * Math.min(1, TOP_SPEED / speed));
-    } else {
-      body.mode = 'rest';
-      body.goal = [edge(body.goal[0], innerWidth), edge(body.goal[1], innerHeight)].map(Math.round);
-      keepPlace(body.goal);
-      wake();
-    }
-  } else if (e.type === 'pointerup') {
-    poke();
-  }
-  grab = null;
-  host.style.cursor = 'grab';
-  update();
-};
-host.addEventListener('pointerup', drop);
-host.addEventListener('pointercancel', drop);
+for (const type of ['pointerup', 'pointercancel']) host.addEventListener(type, () => { letGo(type === 'pointerup'); holding(); });
 
-// ---------- What to wear: dates first, then the sky, then hours ----------
-// Easter Sunday for a year, since Carnival moves with it
-const easter = (y) => {
-  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
-  const e = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - d - (c % 4)) % 7, f = d + e - 7 * Math.floor((a + 11 * d + 22 * e) / 451) + 114;
-  return new Date(y, Math.floor(f / 31) - 1, f % 31 + 1);
-};
 // Islamic month and day, from the browser's own Umm al-Qura calendar. Local moon sighting can differ by a day.
 const HIJRI = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', { month: 'numeric', day: 'numeric' });
 const hijri = (day) => {
@@ -1271,28 +1338,6 @@ const hijri = (day) => {
   const parts = HIJRI.formatToParts(day), get = (type) => Number(parts.find((p) => p.type === type).value);
   return get('month') * 100 + get('day');
 };
-// birthday is month * 100 + day, or 0 when it is not set. sky is an accessory id or null.
-function pickFor(now, birthday, sky) {
-  const y = now.getFullYear(), md = (now.getMonth() + 1) * 100 + now.getDate(), hour = now.getHours(), weekday = now.getDay();
-  const day = new Date(y, now.getMonth(), now.getDate(), 12), toEaster = Math.round((easter(y) - day) / 864e5 + 0.5);
-  const moon = hijri(day), ramadan = Math.floor(moon / 100) === 9;
-  if (md === birthday) return 'party';
-  if ((moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213)) return 'eid';
-  if (ramadan && (hour >= 18 || hour < 6)) return 'lantern';
-  if (md === 1231 || md === 101) return 'sparkler';
-  if (toEaster >= 47 && toEaster <= 50) return 'feathers';
-  if (md === 320) return 'frog';
-  if (md === 401) return 'moustache';
-  if (md === 1031) return 'witch';
-  if (now.getDate() === 13 && weekday === 5) return 'cat';
-  if (md >= 612 && md <= 629) return 'straw';
-  if (md >= 1213 && md <= 1225) return 'antlers';
-  if (hour < 6) return 'nightcap';
-  if (sky) return sky;
-  if (hour < 10 && !ramadan) return 'coffee';
-  if (weekday % 6 === 0 && hour >= 10 && hour < 18) return 'sunglasses';
-  return null;
-}
 
 // ---------- Weather: off until a city is set. Data by Open-Meteo.com (CC BY 4.0). ----------
 const SKY_MS = 30 * 60 * 1000, SKY_RETRY_MS = 10 * 60 * 1000, SKY_STALE_MS = 2 * 60 * 60 * 1000;
@@ -1527,18 +1572,14 @@ function update() {
   if (!input) watch(document.body, document.body, now);
   const seen = watched.get(input || document.body);
   if (seen.began) turnAway(false);
-  ({ streamStart, tagEl, lastMood, working } = seen);
-  mood = tagEl ? tagEl.dataset.farahMood : 'neutral';
-  const id = now < reaction.until ? reaction.id
-    : preview ? preview
-    : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
-    : now - active > IDLE_MS ? 'sleepy'
-    : FACE.POSES[mood] ? mood : 'neutral';
-  if (id !== shown) { shown = id; moodAt = performance.now(); }
-  if (idle && (idle.over !== shown || (idle.id !== 'dizzy' && typedAt > performance.now() - 1500))) stopIdle();
-  if (!idle) show(shown);
-  // A costume is wrong when someone is having a bad time
-  wear(shown === 'concerned' ? null : tryOn || pickFor(new Date(), birthday, sky()));
+  ({ streamStart, lastMood, working } = seen);
+  const { tagEl } = seen;
+  tagged = !!tagEl;
+  mood = tagged ? tagEl.dataset.farahMood : 'neutral';
+  const dressed = pickFor(new Date(), birthday, sky());
+  setLook(dressed);
+  tellApp(dressed);
+  listen();
   rename();
   place();
 }
@@ -1549,6 +1590,7 @@ new MutationObserver(() => {
   setTimeout(() => { queued = false; readDraft(); update(); }, 120);
 }).observe(document.body, { childList: true, characterData: true, subtree: true, attributeFilter: ['data-is-streaming'] });
 addEventListener('resize', place);
+setInterval(tick, 33);
 setInterval(update, 1000); // layout shifts and timers that change no nodes
 
 GM_registerMenuCommand('Show or hide the face', () => { GM_setValue('hidden', hidden = !hidden); place(); });
@@ -1574,6 +1616,113 @@ GM_registerMenuCommand('Preview next line', () => {
 for (const kind of ['idle', 'effort']) {
   GM_registerMenuCommand('Preview next ' + kind, () => startIdle(kind, PLAYS[kind][(PLAYS[kind].indexOf(played[kind]) + 1) % PLAYS[kind].length]));
 }
+
+// ---------- Link to the Windows app: she can be thrown out of the browser and back in ----------
+// The app listens on this computer only and answers only to the key that it shows in its own menu. It gets her mood,
+// what she wears, where the caret is and the size of the page, never a word of the conversation.
+const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
+const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
+const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
+const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, tab: Math.random().toString(36).slice(2) };
+
+function askApp(path, body, done, timeout = 5000) {
+  return GM_xmlhttpRequest({
+    method: 'POST', url: APP + path, anonymous: true, timeout, data: JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'X-Farah-Key': link.key },
+    onload: (r) => { let answer = null; if (r.status === 200) try { answer = JSON.parse(r.responseText); } catch { /* not the app */ } done(answer, r.status); },
+    onerror: () => done(null, 0), ontimeout: () => done(null, 0)
+  });
+}
+const pageView = () => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio });
+
+function setOut(out, at) {
+  const changed = link.out !== out;
+  link.out = out;
+  if (GM_getValue('out', false) !== out) GM_setValue('out', out);
+  if (!changed) return;
+  if (out) {
+    if (idle) stopIdle();
+    grab = null;
+    body.mode = 'rest';
+    link.told = '';
+    update();
+    return;
+  }
+  place();
+  // Thrown back in: she keeps the speed she came with
+  if (at && !calm.matches && host.style.display !== 'none') {
+    link.landing = true; // only your own hand sends her out again
+    Object.assign(body, { mode: 'thrown', pos: [at.x, at.y].map((v, i) => within(v, bounds()[i])), speed: [at.vx, at.vy] });
+    wake();
+  }
+}
+// One open question to the app, which answers when she changes places. Hidden tabs don't ask.
+function listen() {
+  if (!link.key || document.hidden || link.wait || Date.now() < link.retry) return;
+  const mine = link.wait = {};
+  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', {}, (answer) => {
+    if (link.wait !== mine) return;
+    link.wait = null;
+    link.up = !!answer;
+    if (!answer) link.retry = Date.now() + RETRY_MS;
+    setOut(!!answer && answer.out, answer && answer.at);
+    listen();
+  }, 40 * 1000);
+}
+function stopListening() {
+  const { wait } = link;
+  link.wait = null;
+  link.retry = 0;
+  wait?.request?.abort?.();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopListening();
+  else { link.out = GM_getValue('out', false); update(); listen(); }
+});
+
+host.addEventListener('pointerdown', () => { link.landing = false; });
+function hitWall() {
+  if (!link.up || link.out || link.leaving || link.landing || Math.hypot(...body.speed) < ESCAPE_SPEED) return;
+  link.leaving = true;
+  const [x, y] = body.pos, [vx, vy] = body.speed;
+  askApp('/out', { x, y, vx, vy, view: pageView() }, (answer) => {
+    link.leaving = false;
+    if (!answer) return;
+    stopListening(); // it was waiting for news that is now old
+    setOut(true);
+    listen();
+  });
+}
+// While she is out, every tab tells the app when something changes in it, and now and then that it is still there
+function tellApp(dressed) {
+  if (!link.key || !(document.hidden ? GM_getValue('out', false) : link.out)) return;
+  const now = Date.now(), watching = target.field && performance.now() < target.until;
+  const news = {
+    tab: link.tab, mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
+    react: reaction.until > now ? [reaction.id, reaction.until] : null,
+    caret: watching ? [...caretPoint(target.field).map(Math.round), Math.round((now + target.until - performance.now()) / 1000) * 1000] : null,
+    view: document.hasFocus() ? pageView() : null
+  };
+  const text = JSON.stringify(news);
+  if (text === link.told && now - link.toldAt < TELL_EVERY) return;
+  link.told = text;
+  link.toldAt = now;
+  askApp('/mood', news, () => {});
+}
+function askKey() {
+  const typed = prompt('Link code of the Windows app: right-click Farah by the clock and choose "Copy link code". Leave it empty to unlink.', '');
+  if (typed === null) return;
+  const key = typed.trim().toLowerCase();
+  if (key && !/^[0-9a-f]{32}$/.test(key)) { alert('That is not a link code. Nothing was changed.'); return; }
+  stopListening();
+  GM_setValue('linkKey', link.key = key);
+  if (!key) { link.up = false; setOut(false); return; }
+  askApp('/hello', {}, (answer, status) => {
+    alert(answer ? 'Linked. Throw her hard at an edge of the page.' : status === 403 ? 'The app did not accept that code.' : 'The app did not answer. Is it open? The code was saved.');
+    listen();
+  });
+}
+GM_registerMenuCommand('Link the Windows app', askKey);
+listen();
 
 paint();
 update();
