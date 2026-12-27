@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.2.0
-// @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply.
+// @version      0.3.0
+// @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
 // @noframes
@@ -10,12 +10,15 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
+// @grant        GM_xmlhttpRequest
+// @connect      api.open-meteo.com
+// @connect      geocoding-api.open-meteo.com
 // ==/UserScript==
 
 (() => {
 'use strict';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -206,7 +209,200 @@ const FACE = (() => {
     if (!m) return { ink: '', drop: '', at: [0, 0] };
     return { at: m.at, ink: (m.lines || []).map(([p, w], i) => brush(p, w, 2 + i * 1.7 + o)).join('') + (m.dots || []).map((d) => disc(d[0], d[1], d[2], d[2] * 1.15)).join(''), drop: m.drop ? blob(m.drop) : '' };
   };
-  return { POSES, mix, blink, gaze, follow, draw, marks, span, spring };
+  return { POSES, mix, blink, gaze, follow, draw, marks, span, spring, tools: { brush, blob, disc, HOOD, OPENING } };
+})();
+
+// ---------- Accessories: same cut paper and brush, drawn in the face's own coordinates ----------
+const WEAR = (() => {
+  const { brush, blob, disc, HOOD, OPENING } = FACE.tools;
+  const INK = '#141413', IVORY = '#FAF9F5', BLUE = '#6A9BCC', PINK = '#C46686', OLIVE = '#788C5D', STRAW = '#EBCB8B', RED = '#B8606A';
+  const ring = (cx, cy, rx, ry, n = 10) => Array.from({ length: n }, (_, i) => [cx + rx * Math.cos(i / n * 2 * Math.PI), cy + ry * Math.sin(i / n * 2 * Math.PI)]);
+  // o shifts the wobble between the two takes, as in the face
+  const kit = (o) => {
+    let n = 0;
+    const line = (pts, w = 16, fill = INK) => ({ d: brush(pts, w, 1.3 + (n++) * 1.9 + o), fill });
+    const cut = (pts, fill, w = 16) => [{ d: blob(pts), fill }, ...(w ? [line([...pts, pts[0], pts[1]], w)] : [])];
+    const dot = (x, y, r, fill = INK) => ({ d: disc(x, y, r, r * 1.12), fill });
+    const tube = (pts, w, fill) => [line(pts, w + 22), line(pts, w, fill)];
+    return { line, cut, dot, tube };
+  };
+  // fit: how the head makes room, [scale, dx, dy]. mark: how far the mood marks step aside. pin: the point it pops from.
+  const ITEMS = {
+    nightcap: { fit: [0.84, 25, 62], mark: [50, 20], draw: ({ line, cut }) => ({ front: [
+      ...cut([[352, 256], [358, 190], [330, 142], [288, 152], [246, 204], [192, 214], [188, 160], [226, 80], [300, 10], [400, -34], [510, -20], [600, 50], [650, 150], [668, 250], [510, 226]], BLUE),
+      line([[392, 176], [370, 116], [322, 92]], 11),
+      ...[[300, 62], [424, 46], [470, 140], [540, 62], [590, 146]].map(([x, y]) => line([[x - 12, y - 14], [x + 10, y], [x - 6, y + 20]], 14, IVORY)),
+      ...cut(ring(212, 236, 50, 50), IVORY, 14),
+      ...cut([[338, 250], [420, 212], [510, 200], [600, 208], [676, 240], [686, 288], [610, 268], [510, 258], [416, 268], [334, 300]], IVORY)
+    ] }) },
+    coffee: { pin: [820, 710], fit: [0.94, -52, 18], mark: [-10, 0], draw: ({ line, cut }) => ({ front: [
+      line([[900, 668], [968, 660], [966, 742], [888, 752]], 20),
+      ...cut([[738, 630], [820, 640], [904, 630], [898, 720], [880, 792], [820, 804], [762, 792], [744, 720]], IVORY),
+      { d: blob([[746, 690], [820, 700], [898, 690], [890, 738], [820, 748], [752, 738]]), fill: BLUE },
+      line([[800, 590], [784, 556], [810, 526], [796, 496]], 15), line([[846, 588], [830, 546], [860, 508], [844, 466]], 15), line([[892, 590], [878, 560], [904, 530], [892, 504]], 15)
+    ] }) },
+    sunglasses: { fit: [0.97, 0, 10], mark: [0, 0], draw: ({ line, cut }) => ({ front: [
+      line([[352, 226], [300, 262], [276, 330]], 17), line([[656, 218], [706, 262], [728, 330]], 17),
+      ...cut([[352, 208], [420, 194], [484, 204], [484, 252], [446, 292], [392, 290], [356, 256]], BLUE, 20),
+      ...cut([[526, 204], [590, 190], [658, 200], [654, 250], [620, 288], [566, 292], [528, 254]], BLUE, 20),
+      line([[482, 222], [505, 212], [528, 222]], 18),
+      line([[386, 252], [412, 222]], 12, IVORY), line([[562, 250], [588, 220]], 12, IVORY)
+    ] }) },
+    party: { fit: [0.84, 0, 66], mark: [40, 30], draw: ({ line, cut, dot }) => ({ front: [
+      ...cut([[388, 250], [420, 160], [456, 60], [492, -40], [514, -72], [532, -40], [566, 60], [596, 150], [624, 238], [570, 262], [500, 270], [436, 266]], PINK),
+      line([[424, 176], [500, 190], [588, 160]], 17, IVORY), line([[458, 76], [510, 88], [560, 66]], 17, IVORY),
+      dot(456, 226, 13, IVORY), dot(516, 232, 13, IVORY), dot(574, 214, 13, IVORY), dot(488, 134, 12, IVORY), dot(544, 124, 12, IVORY),
+      ...cut([[514, -118], [532, -92], [566, -96], [548, -66], [566, -36], [532, -42], [512, -16], [498, -44], [464, -40], [482, -68], [466, -98], [498, -92]], IVORY, 13)
+    ] }) },
+    sparkler: { pin: [860, 640], fit: [0.9, -70, 30], mark: [-10, -40], draw: ({ line, cut, dot }) => {
+      const at = (a, r) => [872 + r * Math.cos(a), 440 + r * Math.sin(a)];
+      const star = (r1, r2) => Array.from({ length: 18 }, (_, i) => at(i / 18 * 2 * Math.PI + 0.1, i % 2 ? r2 : r1));
+      return { front: [
+        line([[868, 480], [860, 660], [836, 850]], 20),
+        ...cut(star(112, 44), STRAW, 13), { d: blob(star(58, 26)), fill: IVORY },
+        dot(772, 322, 10), dot(968, 322, 10), dot(984, 540, 10), dot(774, 560, 10)
+      ] };
+    } },
+    feathers: { fit: [0.8, 0, 78], mark: [120, 60], draw: ({ line, cut, dot }) => {
+      const plume = (deg, len, fill) => {
+        const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+        const p = ([u, v]) => [505 + v * c + u * s, 270 + v * s - u * c];
+        return [...cut([[90, -16], [len * 0.6, -50], [len * 0.9, -44], [len, 0], [len * 0.9, 44], [len * 0.6, 50], [90, 16]].map(p), fill, 14), line([[110, 0], [len * 0.8, 3]].map(p), 9)];
+      };
+      return {
+        back: [...plume(-66, 330, BLUE), ...plume(66, 330, BLUE), ...plume(-44, 370, STRAW), ...plume(44, 370, STRAW), ...plume(-22, 395, PINK), ...plume(22, 395, PINK), ...plume(0, 415, OLIVE)],
+        front: [...cut([[326, 262], [410, 212], [505, 196], [598, 208], [686, 252], [692, 306], [606, 268], [505, 254], [406, 270], [322, 314]], STRAW), dot(412, 240, 13, PINK), dot(598, 238, 13, PINK), ...cut([[505, 176], [536, 224], [505, 276], [474, 224]], BLUE, 12)]
+      };
+    } },
+    straw: { fit: [0.84, 0, 48], mark: [60, 240], draw: ({ line, cut }) => ({ front: [
+      ...cut([[214, 262], [300, 222], [400, 206], [505, 200], [610, 204], [712, 218], [800, 256], [742, 296], [640, 306], [505, 300], [370, 310], [268, 300]], STRAW),
+      line([[214, 262], [178, 250]], 11), line([[800, 256], [836, 238]], 11), line([[224, 284], [192, 298]], 11), line([[788, 278], [822, 290]], 11),
+      ...cut([[374, 236], [384, 120], [420, 34], [505, 14], [592, 30], [628, 116], [640, 232], [505, 252]], STRAW),
+      { d: blob([[378, 168], [505, 186], [634, 164], [640, 232], [505, 252], [374, 236]]), fill: PINK },
+      line([[380, 168], [505, 186], [632, 164]], 12), line([[374, 238], [505, 254], [640, 234]], 14),
+      line([[446, 60], [438, 130]], 9), line([[508, 48], [506, 136]], 9), line([[566, 58], [576, 126]], 9), line([[288, 262], [350, 254]], 9), line([[660, 256], [724, 260]], 9)
+    ] }) },
+    witch: { fit: [0.82, 0, 64], mark: [60, 240], draw: ({ line, cut }) => ({ front: [
+      ...cut([[226, 278], [320, 232], [420, 216], [505, 212], [596, 214], [690, 228], [788, 270], [700, 300], [600, 296], [505, 288], [406, 298], [306, 304]], INK),
+      ...cut([[388, 236], [414, 120], [452, 10], [500, -80], [590, -112], [664, -70], [588, -54], [566, 10], [594, 120], [626, 232], [505, 250]], INK),
+      { d: blob([[394, 186], [505, 206], [612, 182], [624, 230], [505, 250], [386, 236]]), fill: OLIVE },
+      line([[478, 194], [540, 192], [542, 244], [480, 246], [477, 192]], 13, STRAW),
+      line([[494, 20], [486, 80], [470, 130]], 10, IVORY)
+    ] }) },
+    antlers: { fit: [0.84, 0, 58], mark: [60, 130], draw: ({ line, cut, dot }) => {
+      const side = (s) => {
+        const p = (a) => a.map(([x, y]) => [505 + s * x, y]);
+        const parts = [p([[92, 214], [128, 100], [214, 10], [226, -76]]), p([[126, 108], [76, 40], [84, -24]]), p([[186, 38], [262, 34], [306, -14]])];
+        return [...parts.map((q) => line(q, 50)), ...parts.map((q) => line(q, 25, STRAW))];
+      };
+      return {
+        back: [...side(-1), ...side(1)],
+        front: [...cut([[330, 262], [410, 212], [505, 196], [598, 208], [682, 252], [688, 296], [606, 256], [505, 242], [406, 258], [326, 306]], RED)],
+        skin: [dot(508, 590, 30, RED), dot(518, 579, 7, IVORY)]
+      };
+    } },
+    moustache: { pin: [505, 625], fit: [1, 0, 0], mark: [0, 0], draw: ({ cut }) => ({ skin: [
+      ...cut([[506, 616], [540, 600], [578, 616], [606, 612], [622, 588], [628, 616], [604, 644], [560, 648], [506, 632], [452, 650], [408, 646], [382, 618], [388, 590], [404, 614], [434, 618], [472, 602]], INK, 8)
+    ] }) },
+    frog: { fit: [0.85, 0, 60], mark: [80, 30], draw: ({ line, cut, dot }) => ({ front: [
+      ...cut([[352, 238], [336, 196], [372, 168], [410, 192], [420, 244], [384, 262]], OLIVE), ...cut([[656, 230], [674, 188], [636, 162], [600, 186], [590, 240], [626, 256]], OLIVE),
+      ...cut([[372, 150], [392, 76], [440, 40], [505, 34], [570, 40], [618, 74], [638, 148], [606, 216], [505, 238], [402, 218]], OLIVE),
+      ...cut(ring(432, 36, 46, 46), IVORY, 15), ...cut(ring(576, 36, 46, 46), IVORY, 15), dot(438, 38, 19), dot(570, 38, 19),
+      line([[420, 128], [462, 158], [505, 164], [550, 158], [592, 126]], 14),
+      { d: disc(414, 158, 20, 13), fill: PINK }, { d: disc(598, 156, 20, 13), fill: PINK },
+      line([[432, 252], [446, 228], [462, 254]], 12), line([[548, 254], [562, 228], [578, 250]], 12)
+    ] }) },
+    cat: { fit: [0.85, 0, 56], mark: [60, 130], draw: ({ line, cut, dot }) => ({ front: [
+      line([[382, 210], [292, 214], [240, 290], [262, 372], [222, 408]], 32),
+      ...cut([[352, 250], [346, 170], [396, 108], [480, 98], [560, 120], [640, 160], [664, 236], [600, 258], [500, 262], [410, 262]], INK),
+      ...cut([[500, 90], [490, 30], [500, -62], [548, -22], [596, -26], [640, -70], [660, 20], [656, 90], [630, 140], [578, 152], [528, 138]], INK, 10),
+      { d: disc(546, 56, 21, 20), fill: STRAW }, { d: disc(612, 52, 21, 20), fill: STRAW }, { d: disc(548, 57, 6, 16), fill: INK }, { d: disc(610, 53, 6, 16), fill: INK },
+      { d: blob([[568, 86], [590, 85], [580, 99]]), fill: PINK },
+      line([[508, 94], [452, 86]], 6, IVORY), line([[510, 110], [458, 118]], 6, IVORY), line([[648, 90], [704, 78]], 6, IVORY), line([[648, 106], [702, 110]], 6, IVORY)
+    ] }) },
+    lantern: { pin: [868, 610], fit: [0.92, -60, 24], mark: [-10, -30], draw: ({ line, cut, dot }) => ({ front: [
+      line([[868, 452], [842, 420], [868, 388], [896, 418], [872, 452]], 13),
+      ...cut([[868, 440], [902, 478], [934, 520], [868, 532], [802, 520], [834, 478]], STRAW),
+      ...cut([[806, 526], [868, 536], [930, 526], [958, 610], [928, 706], [868, 716], [808, 706], [778, 610]], BLUE),
+      { d: blob([[868, 566], [902, 618], [868, 676], [834, 618]]), fill: STRAW }, { d: blob([[868, 592], [884, 620], [868, 650], [852, 620]]), fill: IVORY },
+      line([[838, 540], [812, 612], [836, 700]], 10), line([[898, 540], [924, 612], [900, 700]], 10),
+      ...cut([[808, 706], [868, 716], [928, 706], [948, 760], [868, 772], [788, 760]], STRAW),
+      dot(756, 520, 8, IVORY), dot(984, 516, 8, IVORY), dot(750, 690, 8, IVORY), dot(990, 696, 8, IVORY)
+    ] }) },
+    eid: { pin: [505, 560], fit: [0.97, 0, 10], mark: [0, 0], draw: ({ line, dot }) => {
+      const star = (x, y, q) => ({ d: blob(Array.from({ length: 16 }, (_, i) => { const a = i / 16 * 2 * Math.PI, k = i % 2 ? q * 0.5 : q; return [x + k * Math.cos(a), y + k * Math.sin(a)]; })), fill: IVORY });
+      const edge = OPENING.slice(0, -1).map(([x, y]) => [505 + (x - 505) * 1.24, 525 + (y - 525) * 1.18]);
+      const beads = edge.flatMap((p, i) => { const q = edge[(i + 1) % edge.length]; return [p, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]]; });
+      return {
+        mid: [
+          { d: blob([...HOOD, [650, 850], [505, 838], [360, 850]]), fill: OLIVE },
+          star(438, 238, 22), star(572, 236, 22), star(318, 520, 20), star(686, 540, 20), star(326, 690, 22), star(684, 706, 22), star(430, 792, 20), star(580, 794, 20),
+          ...beads.map(([x, y]) => dot(x, y, 11, STRAW)),
+          { d: blob(OPENING.slice(0, -1)), fill: IVORY }
+        ],
+        front: [[14, INK], [0, STRAW]].map(([g, fill]) => ({ d: blob([[650, 262], [612, 296], [606, 352], [640, 396], [694, 398], [728, 366], [690, 366], [656, 340], [646, 300]].map(([x, y]) => { const l = Math.hypot(x - 645, y - 345) || 1; return [x + (x - 645) / l * g, y + (y - 345) / l * g]; })), fill })).concat(dot(692, 316, 17), dot(692, 316, 9, IVORY))
+      };
+    } },
+    umbrella: { fit: [0.8, 14, 72], mark: [90, 250], draw: ({ line, cut }) => ({
+      back: [line([[190, 150], [186, 480], [192, 740], [164, 790], [116, 784], [106, 744]], 24)],
+      front: [
+        ...cut([[72, 208], [120, 60], [250, -70], [470, -124], [690, -70], [820, 60], [872, 206], [790, 178], [712, 210], [600, 176], [470, 214], [340, 178], [232, 212], [152, 180]], PINK, 0),
+        { d: blob([[470, -124], [330, -40], [246, 80], [232, 212], [340, 178], [470, 214], [474, 60]]), fill: IVORY },
+        { d: blob([[470, -124], [690, -70], [820, 60], [872, 206], [790, 178], [712, 210], [696, 80], [610, -30]]), fill: IVORY },
+        line([[470, -124], [330, -40], [246, 80], [232, 212]], 13), line([[470, -124], [474, 40], [470, 214]], 13), line([[470, -124], [610, -30], [696, 80], [712, 210]], 13),
+        line([[72, 208], [120, 60], [250, -70], [470, -124], [690, -70], [820, 60], [872, 206], [790, 178], [712, 210], [600, 176], [470, 214], [340, 178], [232, 212], [152, 180], [72, 208]], 17),
+        line([[470, -124], [470, -160]], 18),
+        ...[[60, 330], [40, 560], [930, 640], [990, 250], [890, 420]].map(([x, y]) => line([[x + 10, y - 30], [x - 6, y + 26]], 17, BLUE))
+      ]
+    }) },
+    storm: { fit: [0.82, 0, 66], mark: [100, 270], draw: ({ line, cut }) => ({ front: [
+      ...cut([[742, 90], [682, 206], [738, 204], [690, 330], [828, 164], [766, 166], [812, 90]], STRAW, 13),
+      ...cut([[262, 118], [206, 60], [250, -10], [330, -20], [376, -94], [490, -112], [570, -62], [660, -84], [738, -30], [744, 14], [820, 40], [820, 112], [740, 138], [500, 130], [350, 142]], '#5F7186'),
+      line([[340, 36], [388, -6], [440, 8]], 12, IVORY), line([[560, 30], [614, -2], [660, 22]], 12, IVORY),
+      ...[[250, 210], [350, 192], [226, 330]].map(([x, y]) => line([[x + 8, y - 26], [x - 8, y + 22]], 17, BLUE))
+    ] }) },
+    catscarf: { pin: [500, 830], fit: [0.94, -10, -42], mark: [0, 0], draw: ({ line, cut }) => {
+      const FUR = '#EBDCC0', TAN = '#C99A5B';
+      return { front: [
+        line([[300, 800], [222, 838], [204, 900], [250, 934]], 58), line([[300, 800], [222, 838], [204, 900], [250, 934]], 32, FUR), line([[206, 890], [222, 918], [250, 934]], 30, TAN),
+        ...cut([[252, 790], [330, 758], [430, 782], [520, 790], [620, 772], [700, 760], [724, 850], [640, 902], [500, 914], [360, 902], [268, 868]], FUR),
+        line([[360, 772], [378, 820], [362, 862]], 20, TAN), line([[446, 790], [460, 838], [444, 880]], 20, TAN), line([[536, 794], [548, 840], [534, 882]], 20, TAN),
+        ...cut([[632, 760], [622, 690], [636, 640], [688, 690], [732, 686], [786, 646], [796, 700], [796, 770], [764, 836], [710, 852], [656, 830]], FUR),
+        line([[708, 694], [710, 724]], 14, TAN), line([[680, 700], [686, 722]], 12, TAN), line([[738, 698], [734, 720]], 12, TAN),
+        line([[656, 752], [676, 768], [696, 754]], 11), line([[728, 754], [748, 768], [768, 750]], 11),
+        { d: blob([[698, 784], [726, 784], [712, 802]]), fill: PINK }, line([[688, 804], [700, 816], [712, 806], [724, 816], [736, 804]], 8),
+        line([[646, 790], [590, 782]], 7), line([[648, 806], [596, 812]], 7), line([[780, 788], [834, 778]], 7), line([[778, 804], [830, 808]], 7)
+      ] };
+    } },
+    fan: { pin: [868, 838], fit: [0.92, -66, 24], mark: [0, -20], draw: ({ line, cut, dot }) => {
+      const at = (deg, q) => [868 + q * Math.cos(deg * Math.PI / 180), 838 + q * Math.sin(deg * Math.PI / 180)];
+      const arc = (q, a = -166, b = -64) => Array.from({ length: 9 }, (_, i) => at(a + (b - a) * i / 8, q + (i % 2 ? -9 : 9)));
+      return { front: [
+        ...cut([...arc(256), ...arc(110).reverse()], BLUE, 0), { d: blob([...arc(256), ...arc(208).reverse()]), fill: IVORY },
+        ...arc(246).map((p) => line([[868, 838], p], 11)), line(arc(258), 16), line(arc(112), 11), dot(868, 838, 20), dot(868, 838, 9, STRAW)
+      ] };
+    } },
+    pinwheel: { pin: [872, 700], fit: [0.92, -66, 24], mark: [0, -30], draw: ({ line, cut, dot }) => {
+      const at = (deg, q) => [872 + q * Math.cos(deg * Math.PI / 180), 500 + q * Math.sin(deg * Math.PI / 180)];
+      return { front: [
+        line([[872, 510], [866, 700], [872, 900]], 20),
+        ...[BLUE, STRAW, PINK, IVORY].flatMap((c, i) => { const a = i * 90 - 70; return cut([at(a, 8), at(a - 8, 76), at(a, 146), at(a + 30, 122), at(a + 58, 84), at(a + 60, 40)], c, 13); }),
+        dot(872, 500, 20), dot(872, 500, 9, STRAW),
+        line([[700, 330], [752, 308], [790, 330]], 12), line([[960, 690], [1000, 676], [1020, 640]], 12)
+      ] };
+    } }
+  };
+  const NOTHING = { fit: [1, 0, 0], mark: [0, 0], pin: [505, 250], layers: { back: [], mid: [], skin: [], front: [] } };
+  const cache = {};
+  // Layers, from back to front: back (behind the head), mid (on the cloth), skin (moves with the face), front
+  const wear = (id, take) => {
+    const it = ITEMS[id];
+    if (!it) return NOTHING;
+    return cache[id + take] ||= { ...NOTHING, ...it, layers: { ...NOTHING.layers, ...it.draw(kit(take ? 0.7 : 0)) } };
+  };
+  // Scale from the chin line, so the head keeps standing on the same spot
+  const fitOf = ([s, dx, dy]) => `translate(${(505 * (1 - s) + dx).toFixed(1)} ${(860 * (1 - s) + dy).toFixed(1)}) scale(${s.toFixed(3)})`;
+  return { ids: Object.keys(ITEMS), wear, fitOf };
 })();
 
 // ---------- Widget ----------
@@ -221,16 +417,20 @@ const host = document.createElement('div');
 host.id = 'farah-face';
 Object.assign(host.style, {
   position: 'fixed', left: '0', top: '0', width: SIZE + 'px', height: SIZE + 'px', zIndex: '40', display: 'none',
-  borderRadius: SIZE / 4 + 'px', background: '#D97757', cursor: 'grab', touchAction: 'none', userSelect: 'none'
+  borderRadius: SIZE / 4 + 'px', background: '#D97757', overflow: 'hidden', cursor: 'grab', touchAction: 'none', userSelect: 'none'
 });
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, fill: '#141413', role: 'img' });
-const head = svgEl('g', {}, svg);
+const stage = svgEl('g', {}, svg), head = svgEl('g', {}, stage); // the stage makes room for hats
+const outfit = { back: svgEl('g', {}, head) };
 const part = {};
 const features = svgEl('g', {});
 for (const [name, fill] of [['paper', '#FAF9F5'], ['hijab'], ['cheeks'], ['nose'], ['eyes'], ['brows'], ['lips', '#B8606A'], ['inner']]) {
   part[name] = svgEl('path', fill ? { fill } : {}, name === 'paper' || name === 'hijab' ? head : features);
+  if (name === 'paper') outfit.mid = svgEl('g', {}, head);
 }
+outfit.skin = svgEl('g', {}, features);
 head.append(features);
+outfit.front = svgEl('g', {}, head);
 const markGroup = svgEl('g', {}, head);
 const markInk = svgEl('path', {}, markGroup);
 const markDrop = svgEl('path', { fill: '#6A9BCC' }, markGroup);
@@ -240,7 +440,24 @@ document.body.append(host);
 // ---------- Animation ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0 };
+const worn = { from: [1, 0, 0], old: null, now: null, t: 1 }; // the accessory, and the fit it changes from
 const eyes = { x: 0, y: 0, w: 0 }; // where the eyes are now: direction, and how far they left the mood's own look
+
+const fitNow = () => { const to = WEAR.wear(worn.now, 0).fit, e = worn.t * worn.t * (3 - 2 * worn.t); return worn.from.map((v, i) => v + (to[i] - v) * e); };
+// The old accessory shrinks away, then the new one pops in
+function dress(take) {
+  const leaving = worn.t < 0.35, { layers, pin: [x, y], mark } = WEAR.wear(leaving ? worn.old : worn.now, take);
+  const pop = worn.t >= 1 ? 1 : leaving ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
+  for (const name in outfit) {
+    const g = outfit[name], list = layers[name];
+    while (g.childElementCount > list.length) g.lastChild.remove();
+    while (g.childElementCount < list.length) svgEl('path', {}, g);
+    list.forEach((p, i) => { g.children[i].setAttribute('d', p.d); g.children[i].setAttribute('fill', p.fill); });
+    g.setAttribute('transform', `translate(${x} ${y}) scale(${pop < 0.08 ? 0 : pop.toFixed(3)}) translate(${-x} ${-y})`);
+  }
+  stage.setAttribute('transform', WEAR.fitOf(fitNow()));
+  return mark;
+}
 
 function paint() {
   const { t, take } = anim;
@@ -251,11 +468,13 @@ function paint() {
   part.inner.setAttribute('fill', f.innerFill);
   // The face turns a little inside the hijab, which reads better than pupils alone at this size
   features.setAttribute('transform', `translate(${(eyes.x * eyes.w * 13).toFixed(1)} ${(eyes.y * eyes.w * 9).toFixed(1)})`);
+  const aside = dress(take);
   const leaving = t < 0.3, mark = FACE.marks(leaving ? anim.fromId : anim.toId, take), [x, y] = mark.at;
   const pop = leaving ? 1 - t / 0.3 : Math.max(0, FACE.spring(FACE.span(t, 0.5, 1)));
   markInk.setAttribute('d', mark.ink);
   markDrop.setAttribute('d', mark.drop);
-  markGroup.setAttribute('transform', `translate(${x} ${y}) scale(${pop < 0.08 ? 0 : pop.toFixed(3)}) translate(${-x} ${-y})`);
+  const [mx, my] = y < 400 ? aside : [0, 0]; // marks in the air step aside for a hat, marks on the cheeks stay
+  markGroup.setAttribute('transform', `translate(${x + mx} ${y + my}) scale(${pop < 0.08 ? 0 : pop.toFixed(3)}) translate(${-x} ${-y})`);
   head.setAttribute('transform', `translate(0 ${(Math.sin(Math.PI * t) * 9).toFixed(1)})`);
 }
 
@@ -268,9 +487,19 @@ function show(id) {
   anim.to = FACE.POSES[id];
   anim.toId = id;
   anim.t = calm.matches ? 1 : 0;
-  svg.setAttribute('aria-label', `${NAME}, mood: ${id.replace('_', ' ')}`);
+  describe();
   if (calm.matches) paint();
 }
+function wear(id) {
+  if (id === worn.now) return;
+  worn.from = fitNow();
+  worn.old = worn.now;
+  worn.now = id;
+  worn.t = calm.matches ? 1 : 0;
+  describe();
+  if (calm.matches) paint();
+}
+const describe = () => svg.setAttribute('aria-label', `${NAME}, mood: ${anim.toId.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
 // ---------- Gaze: the eyes follow the mouse, or the caret while you type. Only positions are read, never the text. ----------
 const target = { x: 0, y: 0, field: null, at: -Infinity, moved: false };
@@ -315,6 +544,7 @@ setInterval(() => {
   if (document.hidden || calm.matches || host.style.display === 'none') return;
   let dirty = false;
   if (anim.t < 1) { anim.t = Math.min(1, anim.t + dt / 560); blinkAt = Math.max(blinkAt, now + 900); dirty = true; }
+  if (worn.t < 1) { worn.t = Math.min(1, worn.t + dt / 520); dirty = true; }
   const b = (now - blinkAt) / 190, shut = b > 0 && b < 1 ? Math.sin(Math.PI * b) : 0;
   if (b >= 1) blinkAt = now + 2200 + Math.random() * 3200;
   if (shut !== anim.shut) { anim.shut = shut; dirty = true; }
@@ -386,6 +616,102 @@ const drop = (e) => {
 };
 host.addEventListener('pointerup', drop);
 host.addEventListener('pointercancel', drop);
+
+// ---------- What to wear: dates first, then the sky, then hours ----------
+// Easter Sunday for a year, since Carnival moves with it
+const easter = (y) => {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const e = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - d - (c % 4)) % 7, f = d + e - 7 * Math.floor((a + 11 * d + 22 * e) / 451) + 114;
+  return new Date(y, Math.floor(f / 31) - 1, f % 31 + 1);
+};
+// Islamic month and day, from the browser's own Umm al-Qura calendar. Local moon sighting can differ by a day.
+const HIJRI = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', { month: 'numeric', day: 'numeric' });
+const hijri = (day) => {
+  if (HIJRI.resolvedOptions().calendar !== 'islamic-umalqura') return 0;
+  const parts = HIJRI.formatToParts(day), get = (type) => Number(parts.find((p) => p.type === type).value);
+  return get('month') * 100 + get('day');
+};
+// birthday is month * 100 + day, or 0 when it is not set. sky is an accessory id or null.
+function pickFor(now, birthday, sky) {
+  const y = now.getFullYear(), md = (now.getMonth() + 1) * 100 + now.getDate(), hour = now.getHours(), weekday = now.getDay();
+  const day = new Date(y, now.getMonth(), now.getDate(), 12), toEaster = Math.round((easter(y) - day) / 864e5 + 0.5);
+  const moon = hijri(day), ramadan = Math.floor(moon / 100) === 9;
+  if (md === birthday) return 'party';
+  if ((moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213)) return 'eid';
+  if (ramadan && (hour >= 18 || hour < 6)) return 'lantern';
+  if (md === 1231 || md === 101) return 'sparkler';
+  if (toEaster >= 47 && toEaster <= 50) return 'feathers';
+  if (md === 320) return 'frog';
+  if (md === 401) return 'moustache';
+  if (md === 1031) return 'witch';
+  if (now.getDate() === 13 && weekday === 5) return 'cat';
+  if (md >= 612 && md <= 629) return 'straw';
+  if (md >= 1213 && md <= 1225) return 'antlers';
+  if (hour < 6) return 'nightcap';
+  if (sky) return sky;
+  if (hour < 10 && !ramadan) return 'coffee';
+  if (weekday % 6 === 0 && hour >= 10 && hour < 18) return 'sunglasses';
+  return null;
+}
+
+// ---------- Weather: off until a city is set. Data by Open-Meteo.com (CC BY 4.0). ----------
+const SKY_MS = 30 * 60 * 1000, SKY_RETRY_MS = 10 * 60 * 1000, SKY_STALE_MS = 2 * 60 * 60 * 1000;
+let city = GM_getValue('city', null); // { name, lat, lon }, rounded to about 10 km
+let birthday = GM_getValue('birthday', 0), skyAsked = 0;
+
+const getJson = (url) => new Promise((resolve, reject) => GM_xmlhttpRequest({
+  method: 'GET', url, anonymous: true, timeout: 15000,
+  onload: (r) => { try { r.status === 200 ? resolve(JSON.parse(r.responseText)) : reject(new Error('HTTP ' + r.status)); } catch (e) { reject(e); } },
+  onerror: () => reject(new Error('no connection')), ontimeout: () => reject(new Error('timeout'))
+}));
+// The worst weather wins
+function skyFor({ temperature_2m: temp, weather_code: code, wind_gusts_10m: gusts }) {
+  if (code >= 95) return 'storm';
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 'umbrella';
+  if (temp < 12) return 'catscarf';
+  if (temp >= 32) return 'fan';
+  if (gusts > 45) return 'pinwheel';
+  return null;
+}
+// The last answer is stored, so every tab and reload shares one request
+function sky() {
+  if (!city) return null;
+  const saved = GM_getValue('sky', null), age = saved && saved.city === city.name ? Date.now() - saved.at : Infinity;
+  if (age > SKY_MS && Date.now() - skyAsked > SKY_RETRY_MS && !document.hidden && !hidden) {
+    skyAsked = Date.now();
+    const asked = city;
+    getJson(`https://api.open-meteo.com/v1/forecast?latitude=${asked.lat}&longitude=${asked.lon}&current=temperature_2m,weather_code,wind_gusts_10m`)
+      .then((d) => { if (city === asked) { GM_setValue('sky', { city: asked.name, at: Date.now(), id: skyFor(d.current) }); update(); } })
+      .catch((e) => console.warn('[Farah] weather:', e.message));
+  }
+  return age < SKY_STALE_MS ? saved.id : null;
+}
+async function askCity() {
+  const typed = prompt('City for the weather accessories. Leave it empty to turn them off.\nThe city goes to Open-Meteo.com, which gives the forecast.', city ? city.name : '');
+  if (typed === null) return;
+  if (!typed.trim()) { GM_setValue('city', city = null); GM_setValue('sky', null); update(); return; }
+  try {
+    const { results = [] } = await getJson(`https://geocoding-api.open-meteo.com/v1/search?count=5&name=${encodeURIComponent(typed.trim())}`);
+    if (!results.length) { alert(`Open-Meteo does not know "${typed.trim()}". Try only the city name.`); return; }
+    const names = results.map((p) => [p.name, p.admin1, p.country].filter(Boolean).join(', '));
+    const n = results.length === 1 ? 1 : Number(prompt('Which one?\n' + names.map((name, i) => `${i + 1}. ${name}`).join('\n'), '1'));
+    const place = results[n - 1];
+    if (!place) return;
+    GM_setValue('city', city = { name: names[n - 1], lat: Number(place.latitude.toFixed(1)), lon: Number(place.longitude.toFixed(1)) });
+    skyAsked = 0;
+    update();
+  } catch (e) { alert(`Could not reach Open-Meteo (${e.message}). Nothing was changed.`); }
+}
+function askBirthday() {
+  const now = birthday ? `${String(Math.floor(birthday / 100)).padStart(2, '0')}-${String(birthday % 100).padStart(2, '0')}` : '';
+  const typed = prompt('Your birthday as MM-DD, for the party hat. Leave it empty to forget it. It stays in this browser.', now);
+  if (typed === null) return;
+  const m = typed.trim().match(/^(\d{1,2})-(\d{1,2})$/), month = m ? Number(m[1]) : 0, day = m ? Number(m[2]) : 0;
+  const real = month >= 1 && month <= 12 && day >= 1 && day <= new Date(2024, month, 0).getDate();
+  if (typed.trim() && !real) { alert('That is not a date like 03-20. Nothing was changed.'); return; }
+  GM_setValue('birthday', birthday = real ? month * 100 + day : 0);
+  update();
+}
 
 // ---------- Mood: read the tag at the end of the reply, then hide it ----------
 const TAG = /(?:^|\n)[\s\u200b]*\[mood:\s*([a-z][a-z _-]*)\][\s\u200b]*$/i;
@@ -475,7 +801,7 @@ function diagnostics() {
   const tags = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walk.nextNode()) if (/\[mood:/i.test(walk.currentNode.nodeValue)) tags.push(chain(walk.currentNode.parentElement));
   return JSON.stringify({
-    version: VERSION, project: location.pathname.includes('/project/'), streaming: isStreaming(), mood, shown: anim.toId,
+    version: VERSION, project: location.pathname.includes('/project/'), streaming: isStreaming(), mood, shown: anim.toId, wearing: worn.now,
     read: [...document.querySelectorAll('[data-farah-mood]')].map((el) => el.dataset.farahMood),
     sent: document.querySelectorAll(SEL.sent).length, composers: document.querySelectorAll(SEL.composer).length, tags: tags.slice(-4),
     brand: [...document.querySelectorAll(SEL.homeLink), ...wordmarks()].map((el) => {
@@ -485,7 +811,7 @@ function diagnostics() {
   }, null, 2);
 }
 
-let active = Date.now(), streamStart = 0, preview = null, mood = 'neutral', tagEl = null, oldTag = null;
+let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', tagEl = null, oldTag = null;
 for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
   addEventListener(type, () => {
     const wasIdle = Date.now() - active > IDLE_MS;
@@ -556,6 +882,8 @@ function update() {
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
     : mood);
+  // A costume is wrong when someone is having a bad time
+  wear(anim.toId === 'concerned' ? null : tryOn || pickFor(new Date(), birthday, sky()));
   rename();
   place();
 }
@@ -576,6 +904,13 @@ GM_registerMenuCommand('Preview next mood', () => {
   preview = ids[ids.indexOf(preview) + 1] || null;
   update();
 });
+
+GM_registerMenuCommand('Preview next accessory', () => {
+  tryOn = WEAR.ids[WEAR.ids.indexOf(tryOn) + 1] || null;
+  update();
+});
+GM_registerMenuCommand('Set your birthday', askBirthday);
+GM_registerMenuCommand('Set city for the weather (data by Open-Meteo.com)', askCity);
 
 paint();
 update();
