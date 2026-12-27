@@ -1,0 +1,17 @@
+{
+  "manifest_version": "0.3",
+  "name": "farah",
+  "display_name": "Farah",
+  "version": "{{VERSION}}",
+  "description": "Lets Claude change the face of Farah, who lives on your Windows desktop.",
+  "author": { "name": "craaackfrog" },
+  "repository": { "type": "git", "url": "https://github.com/craaackfrog/farah" },
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/farah.exe",
+    "mcp_config": { "command": "${__dirname}/server/farah.exe", "args": ["--mcp"] }
+  },
+  "tools": [{ "name": "set_mood", "description": "Changes Farah's face to the mood of the reply." }],
+  "compatibility": { "platforms": ["win32"] }
+}

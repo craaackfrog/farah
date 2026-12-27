@@ -1,0 +1,294 @@
+//! The door between Farah and the browser script: a tiny HTTP server that only this computer can reach.
+//! Web pages can reach a local port too, so every request must carry the key, which a page can neither read nor send:
+//! a custom header makes the browser ask first, and this server never says yes.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicUsize, Ordering}};
+use std::time::{Duration, Instant};
+
+pub const PORT: u16 = 32724; // FARAH on a phone keypad
+const MOST: usize = 16 * 1024; // bytes in the head or the body of a request
+const CROWD: usize = 32; // open connections
+const HOLD: Duration = Duration::from_secs(25);
+
+#[derive(Default)]
+pub struct State {
+    pub out: bool,
+    /// Where she enters the page, as JSON, for the tabs that hear of it right away.
+    pub entry: Option<(Instant, String)>,
+    pub listeners: usize,
+    pub news: Vec<(&'static str, String)>,
+}
+
+pub struct Link {
+    pub state: Mutex<State>,
+    changed: Condvar,
+    key: String,
+    port: u16,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Link {
+    /// Fails when the port is taken, which mostly means that she is already running.
+    pub fn open(key: String, port: u16, out: bool, wake: Box<dyn Fn() + Send + Sync>) -> std::io::Result<Arc<Self>> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let port = listener.local_addr()?.port();
+        let link = Arc::new(Self { state: Mutex::new(State { out, ..State::default() }), changed: Condvar::new(), key, port, wake });
+        let (server, crowd) = (link.clone(), Arc::new(AtomicUsize::new(0)));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (link, crowd) = (server.clone(), crowd.clone());
+                if crowd.fetch_add(1, Ordering::SeqCst) >= CROWD {
+                    crowd.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                std::thread::spawn(move || {
+                    let _ = link.serve(stream);
+                    crowd.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        Ok(link)
+    }
+
+    pub fn set_out(&self, out: bool, entry: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        state.out = out;
+        state.entry = entry.map(|e| (Instant::now(), e));
+        self.changed.notify_all();
+    }
+
+    fn serve(&self, mut stream: TcpStream) -> std::io::Result<()> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let (status, body) = match read_request(&mut stream)? {
+            Some(request) if self.trusts(&request) => self.answer(&request, &stream),
+            Some(_) => (403, String::new()),
+            None => (400, String::new()),
+        };
+        write!(stream, "HTTP/1.1 {status} -\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    fn trusts(&self, request: &Request) -> bool {
+        // The host check stops a page whose own name was pointed at this computer
+        request.method == "POST" && request.header("host") == Some(&format!("127.0.0.1:{}", self.port)) && request.header("x-farah-key").is_some_and(|k| same(k, &self.key))
+    }
+
+    fn answer(&self, request: &Request, stream: &TcpStream) -> (u16, String) {
+        let body = request.body.clone();
+        match request.path.as_str() {
+            "/hello" => (200, "{}".into()),
+            "/mood" => {
+                self.tell("mood", body);
+                (200, "{}".into())
+            }
+            "/out" => {
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if state.out {
+                        return (409, String::new());
+                    }
+                    state.out = true;
+                    self.changed.notify_all();
+                }
+                self.tell("out", body);
+                (200, "{}".into())
+            }
+            "/wait/in" => (200, self.hold(false, stream)),
+            "/wait/out" => (200, self.hold(true, stream)),
+            _ => (404, String::new()),
+        }
+    }
+
+    fn tell(&self, kind: &'static str, body: String) {
+        let mut state = self.state.lock().unwrap();
+        if state.news.len() < 64 {
+            state.news.push((kind, body));
+        }
+        drop(state);
+        (self.wake)();
+    }
+
+    /// Answers when she is no longer where the page believes she is, or after a while.
+    fn hold(&self, believed: bool, stream: &TcpStream) -> String {
+        let end = Instant::now() + HOLD;
+        let mut state = self.state.lock().unwrap();
+        state.listeners += 1;
+        while state.out == believed && Instant::now() < end && is_open(stream) {
+            state = self.changed.wait_timeout(state, Duration::from_millis(300)).unwrap().0;
+        }
+        state.listeners -= 1;
+        let entry = state.entry.as_ref().filter(|(at, _)| state.out != believed && at.elapsed() < Duration::from_secs(2));
+        format!(r#"{{"out":{},"at":{}}}"#, state.out, entry.map_or("null", |(_, e)| e))
+    }
+}
+
+fn is_open(stream: &TcpStream) -> bool {
+    let _ = stream.set_nonblocking(true);
+    let open = match stream.peek(&mut [0]) {
+        Ok(n) => n > 0,
+        Err(e) => e.kind() == ErrorKind::WouldBlock,
+    };
+    let _ = stream.set_nonblocking(false);
+    open
+}
+
+/// Compares without telling by the time it takes how much was right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
+    let (mut data, mut chunk) = (Vec::new(), [0; 2048]);
+    let end = loop {
+        if let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+        let n = stream.read(&mut chunk)?;
+        if n == 0 || data.len() > MOST {
+            return Ok(None);
+        }
+        data.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&data[..end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let headers: Vec<_> = lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned())).collect();
+    let mut request = Request { method: first.next().unwrap_or_default().into(), path: first.next().unwrap_or_default().into(), headers, body: String::new() };
+    let length = request.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    if length > MOST {
+        return Ok(None);
+    }
+    let mut body = data.split_off(end + 4);
+    while body.len() < length {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    request.body = String::from_utf8_lossy(&body).into_owned();
+    Ok(Some(request))
+}
+
+/// Sends one request to the running app, for `farah --mcp`.
+pub fn post(port: u16, key: &str, path: &str, body: &str) -> std::io::Result<bool> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Farah-Key: {key}\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    Ok(answer.starts_with("HTTP/1.1 200"))
+}
+
+/// The folder where the key lives, private to this Windows user. Not in AppData, because Windows gives packaged apps,
+/// such as Claude, a separate copy of that one, and `farah --mcp` would find another key there.
+pub fn folder() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(std::env::temp_dir).join(".farah")
+}
+
+/// Reads the key, or makes one the first time.
+pub fn key(folder: &Path) -> std::io::Result<String> {
+    let file = folder.join("key");
+    if let Ok(key) = std::fs::read_to_string(&file) {
+        if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(key);
+        }
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(&file, &key)?;
+    Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    fn send(port: u16, text: &str) -> String {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        s.write_all(text.as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    #[test]
+    fn only_the_key_opens_the_door() {
+        let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
+        let p = link.port;
+        assert!(post(p, KEY, "/hello", "{}").unwrap());
+        assert!(!post(p, "0123456789abcdef0123456789abcdee", "/hello", "{}").unwrap());
+        assert!(!post(p, "", "/mood", "{}").unwrap());
+        let ok = format!("X-Farah-Key: {KEY}\r\n\r\n");
+        for (name, text) in [
+            ("no key", format!("POST /mood HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n")),
+            ("another host", format!("POST /mood HTTP/1.1\r\nHost: evil.example:{p}\r\n{ok}")),
+            ("a page asking first", format!("OPTIONS /mood HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Headers: x-farah-key\r\n\r\n")),
+            ("a plain visit", format!("GET /mood HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n{ok}")),
+        ] {
+            let answer = send(p, &text);
+            assert!(answer.starts_with("HTTP/1.1 403") && !answer.to_lowercase().contains("access-control"), "{name}: {answer}");
+        }
+        assert!(send(p, &format!("POST /mood HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Length: 99999999\r\n{ok}")).starts_with("HTTP/1.1 400"));
+        assert!(link.state.lock().unwrap().news.is_empty());
+    }
+
+    #[test]
+    fn she_is_in_one_place_and_the_page_hears_of_it() {
+        let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
+        let p = link.port;
+        assert!(post(p, KEY, "/out", r#"{"x":1}"#).unwrap());
+        assert!(!post(p, KEY, "/out", "{}").unwrap(), "a second window can't throw her too");
+        assert_eq!(link.state.lock().unwrap().news, [("out", r#"{"x":1}"#.to_owned())]);
+        let ask = |path: &str| send(p, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\n\r\n"));
+        assert!(ask("/wait/in").ends_with(r#"{"out":true,"at":null}"#));
+        let home = link.clone();
+        std::thread::spawn(move || {
+            while home.state.lock().unwrap().listeners == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            home.set_out(false, Some(r#"{"x":5}"#.into()));
+        });
+        assert!(ask("/wait/out").ends_with(r#"{"out":false,"at":{"x":5}}"#));
+        assert_eq!(link.state.lock().unwrap().listeners, 0);
+    }
+
+    #[test]
+    fn a_tab_that_left_no_longer_counts() {
+        let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, link.port)).unwrap();
+        write!(s, "POST /wait/in HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Farah-Key: {KEY}\r\n\r\n", link.port).unwrap();
+        let wait = |n| (0..200).any(|_| { std::thread::sleep(Duration::from_millis(10)); link.state.lock().unwrap().listeners == n });
+        assert!(wait(1));
+        drop(s);
+        assert!(wait(0));
+    }
+
+    #[test]
+    fn the_key_is_made_once() {
+        let folder = std::env::temp_dir().join(format!("farah-test-{}", std::process::id()));
+        let first = key(&folder).unwrap();
+        assert_eq!((first.len(), key(&folder).unwrap()), (32, first));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

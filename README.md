@@ -8,9 +8,25 @@ Open [farah.user.js](https://raw.githubusercontent.com/craaackfrog/farah/main/fa
 
 The mood comes from a last line such as `[mood: smirk]` in each reply, which the script reads and hides. Claude has to be told to write it.
 
+## The Windows app
+
+`farah.[version].exe` puts her on the desktop: no installer, one window with no web page inside. She starts above the clock, and right-clicking her or her icon by the clock opens the menu. It is not signed, so Windows warns the first time.
+
+**With the browser.** Choose "Copy link code" in her menu, then "Link the Windows app" in the Tampermonkey menu and paste it. From then on she is in one place at a time. Throw her hard at an edge of the page and she lands on the desktop. Throw her hard over the browser and she goes back in. While she is out she still follows the mood of the replies.
+
+**With the Claude app for Windows.** Open `farah.[version].mcpb` with it. That adds a tool, `set_mood`, which Claude calls to change her face.
+
+The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret and the size of the page, never the conversation. The code is kept in `.farah` in your user folder.
+
+## Source
+
+- `src/face.js` is the drawing and `src/puppet.js` is how she moves. The script and the app share both.
+- `src/browser.js` and `src/link.js` are what she needs on claude.ai. `node build.mjs` joins everything into the script.
+- `app/` is the Windows app, in Rust. `cargo test` in there runs on any system, and `app/pack.sh dist` builds the `.exe` and the `.mcpb`.
+
 ## Versions
 
 - Versions follow [SemVer](https://semver.org).
-- The current version is `farah.[version].user.js`. A new version renames the file, so each change shows as a diff.
-- `farah.user.js` is an exact copy of it at an address that never changes, which is what Tampermonkey reads. Copy the new version over it in every release, or nobody gets the update.
+- The version is written once, in `app/Cargo.toml`, for the script and the app.
+- `farah.[version].user.js` is the current script. `farah.user.js` is an exact copy of it at an address that never changes, which is what Tampermonkey reads. `node build.mjs` writes both, so run it in every release, or nobody gets the update.
 - Every version has its own commit, titled with its number. Versions 0.1.2 to 0.1.4 were not kept.
