@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.12.0
+// @version      0.13.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -1392,39 +1392,6 @@ function rename() {
   if (/ - Claude$/.test(document.title)) document.title = document.title.replace(/Claude$/, NAME);
 }
 
-// ---------- Tab icon: her face, with a hollow dot while Claude works and a full one when a reply waits in a tab you left ----------
-let tabIcon = GM_getValue('tabIcon', true), unseen = false, iconKey = '';
-const iconLink = document.createElement('link');
-iconLink.rel = 'icon';
-iconLink.type = 'image/svg+xml';
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { unseen = false; drawIcon(); } });
-function drawIcon() {
-  if (!tabIcon) return;
-  // The site may add its own icon again at any time
-  for (const el of document.querySelectorAll('link[rel~="icon"]')) {
-    if (el !== iconLink) { el.dataset.farahRel = el.rel; el.rel = 'farah-off'; }
-  }
-  if (!iconLink.isConnected) document.head.append(iconLink);
-  const id = turn.away ? 'back' : working ? 'thinking' : FACE.POSES[mood] ? mood : 'neutral', state = working ? 'busy' : unseen ? 'done' : '', key = id + state;
-  if (key === iconKey) return;
-  iconKey = key;
-  const paths = id === 'back' ? `<path d="${FACE.back(0).cloth}" fill="#FAF9F5"/><path d="${FACE.back(0).lines}"/>` : (() => {
-    const f = FACE.draw(FACE.POSES[id], 0);
-    return `<path d="${f.paper}" fill="#FAF9F5"/><path d="${f.hijab}" stroke="#141413" stroke-width="8"/><path d="${f.cheeks}" fill="${f.cheekFill}"/><path d="${f.nose}"/><path d="${f.eyes}${f.brows}" stroke="#141413" stroke-width="7"/><path d="${f.lips}" fill="#B8606A" stroke="#B8606A" stroke-width="10"/><path d="${f.inner}" fill="${f.innerFill}"/>`;
-  })();
-  const box = id === 'back' ? [150, 130, 720] : [222, 206, 566], [x, y, size] = box, dot = [x + size * 0.8, y + size * 0.8];
-  const badge = state && `<circle cx="${dot[0]}" cy="${dot[1]}" r="${size * 0.15}" fill="${state === 'done' ? '#6A9BCC' : '#FAF9F5'}" stroke="${state === 'done' ? '#FAF9F5' : '#141413'}" stroke-width="${size * 0.065}"/>`;
-  const image = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${size} ${size}" width="64" height="64" fill="#141413"><rect x="${x}" y="${y}" width="${size}" height="${size}" rx="${size * 0.24}" fill="#D97757"/><clipPath id="c"><rect x="${x}" y="${y}" width="${size}" height="${size}" rx="${size * 0.24}"/></clipPath><g clip-path="url(#c)">${paths}</g>${badge}</svg>`;
-  iconLink.href = 'data:image/svg+xml,' + encodeURIComponent(image);
-}
-function toggleIcon() {
-  GM_setValue('tabIcon', tabIcon = !tabIcon);
-  iconKey = '';
-  if (tabIcon) return drawIcon();
-  iconLink.remove();
-  for (const el of document.querySelectorAll('link[data-farah-rel]')) { el.rel = el.dataset.farahRel; delete el.dataset.farahRel; }
-}
-
 // ---------- Loop ----------
 function update() {
   const streaming = isStreaming(), now = Date.now();
@@ -1434,11 +1401,8 @@ function update() {
   tagEl = replyTag();
   mood = tagEl ? tagEl.dataset.farahMood : 'neutral';
   // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
-  const wasWorking = working;
   working = streaming && (!tagEl || tagEl === oldTag);
   if (tagEl) lastMood = mood;
-  if (working) unseen = false;
-  else if (wasWorking && document.hidden) unseen = true;
   const id = now < reaction.until ? reaction.id
     : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
@@ -1450,7 +1414,6 @@ function update() {
   // A costume is wrong when someone is having a bad time
   wear(shown === 'concerned' ? null : tryOn || pickFor(new Date(), birthday, sky()));
   rename();
-  drawIcon();
   place();
 }
 let queued = false;
@@ -1463,7 +1426,6 @@ addEventListener('resize', place);
 setInterval(update, 1000); // layout shifts and timers that change no nodes
 
 GM_registerMenuCommand('Show or hide the face', () => { GM_setValue('hidden', hidden = !hidden); place(); });
-GM_registerMenuCommand('Show or hide the tab icon', toggleIcon);
 GM_registerMenuCommand('Turn the speech bubble on or off', () => { GM_setValue('bubbles', bubbles = !bubbles); if (!bubbles) hush(); });
 GM_registerMenuCommand('Reset position', () => { GM_setValue('offset', offset = null); place(); });
 GM_registerMenuCommand('Copy diagnostics', () => GM_setClipboard(diagnostics()));
