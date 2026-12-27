@@ -87,7 +87,8 @@ const LINES = {
   petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
   erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
   shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
-  away: ['Hunf.', 'Tô de mal.']
+  away: ['Hunf.', 'Tô de mal.'],
+  woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
 };
 const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines, shared by every tab
 const SPEAK_CHANCE = 0.4;

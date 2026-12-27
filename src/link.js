@@ -29,13 +29,14 @@ function setOut(out, at) {
     update();
     return;
   }
+  if (at && at.awake) { woken = true; update(); } // you woke her on the desktop
   place();
   // Thrown back in: she keeps the speed she came with
   if (at && at.from && !calm.matches && host.style.display !== 'none') {
     // She followed you back: glide from her spot on the desktop to her place here
     Object.assign(body, { pos: [at.x, at.y], speed: [0, 0] });
     wake();
-  } else if (at && !calm.matches && host.style.display !== 'none') {
+  } else if (at && 'vx' in at && !calm.matches && host.style.display !== 'none') {
     link.landing = true; // only your own hand sends her out again
     Object.assign(body, { mode: 'thrown', pos: [at.x, at.y].map((v, i) => within(v, bounds()[i])), speed: [at.vx, at.vy] });
     wake();
@@ -117,7 +118,7 @@ function tellApp(dressed) {
   if (!link.key || !(document.hidden ? GM_getValue('out', false) : link.out)) return;
   const now = Date.now(), watching = target.field && performance.now() < target.until;
   const news = {
-    tab: link.tab, mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
+    tab: link.tab, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
     react: reaction.until > now ? [reaction.id, reaction.until] : null,
     caret: watching ? [...caretPoint(target.field).map(Math.round), Math.round((now + target.until - performance.now()) / 1000) * 1000] : null,
     view: document.hasFocus() ? pageView() : null
