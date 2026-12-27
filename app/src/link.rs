@@ -20,10 +20,24 @@ pub struct State {
     pub follows: bool,
     /// The tab the user was last in, the only one that may take her along.
     seat: String,
+    /// Whether something is playing, so she nods along in the page too.
+    pub music: bool,
+    /// A line for her to say in the page.
+    pub say: Option<String>,
+    /// Text written on the desktop, for the new chat that opens for it.
+    pub draft: Option<String>,
+    /// Tabs with a reply that the user has not seen, oldest first.
+    notices: Vec<Notice>,
     /// Where she enters the page, as JSON, for the tabs that hear of it right away.
     pub entry: Option<(Instant, String)>,
     pub listeners: usize,
     pub news: Vec<(&'static str, String)>,
+}
+
+struct Notice {
+    tab: String,
+    seen: Instant,
+    go: bool,
 }
 
 pub struct Link {
@@ -65,6 +79,37 @@ impl Link {
         self.changed.notify_all();
     }
 
+    /// She leaves by herself, and comes back when the user does.
+    pub fn come_out(&self) {
+        self.set_out(true, None);
+        self.state.lock().unwrap().follows = true;
+    }
+
+    pub fn set_music(&self, music: bool) {
+        self.state.lock().unwrap().music = music;
+        self.changed.notify_all();
+    }
+
+    pub fn say_in_page(&self, line: String) {
+        self.state.lock().unwrap().say = Some(line);
+        self.changed.notify_all();
+    }
+
+    /// How many replies wait. A tab that stopped asking was closed.
+    pub fn notices(&self) -> usize {
+        let mut state = self.state.lock().unwrap();
+        state.notices.retain(|n| n.seen.elapsed() < Duration::from_secs(5));
+        state.notices.iter().filter(|n| !n.go).count()
+    }
+
+    /// Calls the tab of the oldest one to the front.
+    pub fn answer_notice(&self) {
+        if let Some(notice) = self.state.lock().unwrap().notices.iter_mut().find(|n| !n.go) {
+            notice.go = true;
+        }
+        self.changed.notify_all();
+    }
+
     fn serve(&self, mut stream: TcpStream) -> std::io::Result<()> {
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -103,9 +148,16 @@ impl Link {
                 (200, "{}".into())
             }
             "/follow/in" => {
-                self.state.lock().unwrap().seat = tab(&body);
+                let draft = {
+                    let mut state = self.state.lock().unwrap();
+                    let seat = tab(&body);
+                    state.notices.retain(|n| n.tab != seat);
+                    state.seat = seat;
+                    self.changed.notify_all();
+                    if json(&body)["fresh"] == true { state.draft.take() } else { None }
+                };
                 self.tell("in", body);
-                (200, "{}".into())
+                (200, serde_json::json!({ "draft": draft }).to_string())
             }
             "/follow/out" => {
                 {
@@ -120,8 +172,9 @@ impl Link {
                 self.tell("follow", body);
                 (200, "{}".into())
             }
-            "/wait/in" => (200, self.hold(false, stream)),
-            "/wait/out" => (200, self.hold(true, stream)),
+            "/notice" => (200, self.hold_notice(tab(&body), stream)),
+            "/wait/in" => (200, self.hold(false, json(&body)["music"] == true, stream)),
+            "/wait/out" => (200, self.hold(true, json(&body)["music"] == true, stream)),
             _ => (404, String::new()),
         }
     }
@@ -135,22 +188,53 @@ impl Link {
         (self.wake)();
     }
 
-    /// Answers when she is no longer where the page believes she is, or after a while.
-    fn hold(&self, believed: bool, stream: &TcpStream) -> String {
+    /// Answers when the user goes to the tab or clicks on her, or after a while, for the tab to ask again.
+    fn hold_notice(&self, tab: String, stream: &TcpStream) -> String {
+        let end = Instant::now() + HOLD;
+        let mut state = self.state.lock().unwrap();
+        if state.notices.len() < 50 && !state.notices.iter().any(|n| n.tab == tab) {
+            state.notices.push(Notice { tab: tab.clone(), seen: Instant::now(), go: false });
+            (self.wake)();
+        }
+        loop {
+            let Some(i) = state.notices.iter().position(|n| n.tab == tab) else { return r#"{"go":false,"keep":false}"#.into() };
+            if state.notices[i].go {
+                state.notices.remove(i);
+                return r#"{"go":true,"keep":false}"#.into();
+            }
+            if !is_open(stream) {
+                state.notices.remove(i);
+                return String::new();
+            }
+            state.notices[i].seen = Instant::now();
+            if Instant::now() > end {
+                return r#"{"go":false,"keep":true}"#.into();
+            }
+            state = self.changed.wait_timeout(state, Duration::from_millis(300)).unwrap().0;
+        }
+    }
+
+    /// Answers when something is no longer as the page believes, or after a while.
+    fn hold(&self, believed: bool, music: bool, stream: &TcpStream) -> String {
         let end = Instant::now() + HOLD;
         let mut state = self.state.lock().unwrap();
         state.listeners += 1;
-        while state.out == believed && Instant::now() < end && is_open(stream) {
+        while state.out == believed && state.music == music && (state.out || state.say.is_none()) && Instant::now() < end && is_open(stream) {
             state = self.changed.wait_timeout(state, Duration::from_millis(300)).unwrap().0;
         }
         state.listeners -= 1;
+        let say = if state.out { None } else { state.say.take() };
         let entry = state.entry.as_ref().filter(|(at, _)| state.out != believed && at.elapsed() < Duration::from_secs(2));
-        format!(r#"{{"out":{},"at":{}}}"#, state.out, entry.map_or("null", |(_, e)| e))
+        format!(r#"{{"out":{},"at":{},"music":{},"say":{}}}"#, state.out, entry.map_or("null", |(_, e)| e), state.music, serde_json::json!(say))
     }
 }
 
+fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_default()
+}
+
 fn tab(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| Some(v["tab"].as_str()?.to_owned())).unwrap_or_default()
+    json(body)["tab"].as_str().unwrap_or_default().to_owned()
 }
 
 fn is_open(stream: &TcpStream) -> bool {
@@ -289,7 +373,7 @@ mod tests {
         assert!(!post(p, KEY, "/out", "{}").unwrap(), "a second window can't throw her too");
         assert_eq!(link.state.lock().unwrap().news, [("out", r#"{"x":1}"#.to_owned())]);
         let ask = |path: &str| send(p, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\n\r\n"));
-        assert!(ask("/wait/in").ends_with(r#"{"out":true,"at":null}"#));
+        assert!(ask("/wait/in").ends_with(r#"{"out":true,"at":null,"music":false,"say":null}"#));
         let home = link.clone();
         std::thread::spawn(move || {
             while home.state.lock().unwrap().listeners == 0 {
@@ -297,7 +381,7 @@ mod tests {
             }
             home.set_out(false, Some(r#"{"x":5}"#.into()));
         });
-        assert!(ask("/wait/out").ends_with(r#"{"out":false,"at":{"x":5}}"#));
+        assert!(ask("/wait/out").ends_with(r#"{"out":false,"at":{"x":5},"music":false,"say":null}"#));
         assert_eq!(link.state.lock().unwrap().listeners, 0);
     }
 
@@ -315,6 +399,34 @@ mod tests {
         assert_eq!(state(), (true, false), "thrown by hand, she stays");
         assert!(!ask("/follow/out", "b"));
         assert_eq!(state(), (true, false));
+    }
+
+    #[test]
+    fn a_reply_waits_until_you_come() {
+        let link = Link::open(KEY.into(), 0, true, Box::new(|| {})).unwrap();
+        let p = link.port;
+        let request = move |path: &str, body: &str| send(p, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        let until = |n| assert!((0..200).any(|_| { std::thread::sleep(Duration::from_millis(10)); link.notices() == n }));
+        let ask = |tab: &'static str| std::thread::spawn(move || request("/notice", &format!(r#"{{"tab":"{tab}"}}"#)));
+        let (a, b) = (ask("a"), { until(1); ask("b") });
+        until(2);
+        link.answer_notice();
+        assert!(a.join().unwrap().ends_with(r#"{"go":true,"keep":false}"#), "the oldest is called first");
+        assert_eq!(link.notices(), 1);
+        request("/follow/in", r#"{"tab":"b"}"#);
+        assert!(b.join().unwrap().ends_with(r#"{"go":false,"keep":false}"#), "you went there yourself");
+        assert_eq!(link.notices(), 0);
+    }
+
+    #[test]
+    fn a_draft_goes_only_to_the_new_chat() {
+        let link = Link::open(KEY.into(), 0, true, Box::new(|| {})).unwrap();
+        let p = link.port;
+        link.state.lock().unwrap().draft = Some("a \"quoted\"\nline".into());
+        let enter = |body: &str| send(p, &format!("POST /follow/in HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        assert!(enter(r#"{"tab":"old","fresh":false}"#).ends_with(r#"{"draft":null}"#));
+        assert!(enter(r#"{"tab":"new","fresh":true}"#).ends_with(r#"{"draft":"a \"quoted\"\nline"}"#));
+        assert!(enter(r#"{"tab":"new","fresh":true}"#).ends_with(r#"{"draft":null}"#));
     }
 
     #[test]

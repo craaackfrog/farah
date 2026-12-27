@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.19.0
+// @version      0.20.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -11,6 +11,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
+// @grant        window.focus
 // @connect      api.open-meteo.com
 // @connect      geocoding-api.open-meteo.com
 // @connect      127.0.0.1
@@ -20,7 +21,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.19.0';
+const VERSION = '0.20.0';
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
@@ -622,7 +623,24 @@ const PLAYS = (() => {
     }
   };
 
-  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy };
+  // A reply is ready: a hand comes up beside her and waves
+  const wave = {
+    clash: [], framed: true,
+    ms: 3400,
+    looks: [[0, 'fond']],
+    draw(ms, take) {
+      const up = ease(span(ms, 0, 350)) - ease(span(ms, 3000, 3400));
+      if (up < 0.03) return [];
+      const { line, cut } = kit(take, 232, 1020 - 330 * up, 1.12, 0.3 * Math.sin(ms / 130) - 0.12);
+      return [
+        ...cut([[-58, 60], [-64, 230], [64, 230], [58, 60], [0, 48]], BLUE),
+        ...cut([[-46, 70], [-60, 6], [-98, -34], [-112, -62], [-92, -76], [-62, -50], [-52, -44], [-58, -116], [-52, -152], [-32, -150], [-24, -112], [-20, -72], [-16, -126], [-6, -170], [14, -168], [18, -124], [18, -74], [30, -114], [46, -148], [64, -140], [60, -102], [50, -58], [70, -76], [90, -92], [102, -78], [88, -44], [66, 4], [50, 70], [0, 78]], IVORY, 12),
+        line([[-20, 6], [6, 14], [30, 2]], 7)
+      ];
+    }
+  };
+
+  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy, wave };
   // What is on screen at a moment of a scene: the pose, the props in front of her, and where the eyes go
   const at = (id, ms, take = 0) => {
     const s = SCENES[id];
@@ -633,13 +651,39 @@ const PLAYS = (() => {
   return { idle: Object.keys(IDLE), effort: Object.keys(EFFORT), at, fitting, ms: (id) => SCENES[id].ms, framed: (id) => !!SCENES[id].framed };
 })();
 
+// ---------- Balloon: the speech bubble's shape, in the same cut paper and brush as the face ----------
+const BALLOON = (() => {
+  const { brush, blob } = FACE.tools, K = 860 / 96; // the brush works in the face's units, the balloon in px
+  const TAIL = 15;
+  const TILT = [0, 0.7]; // the two takes of the wobble
+  // w, h: the text box. tail: where along it the tail starts. below: the balloon hangs under her, so the tail points up.
+  const draw = (w, h, tail, below, take) => {
+    const flip = (pts) => below ? pts.map(([x, y]) => [x, h - y]).reverse() : pts;
+    const edge = flip([
+      [13, 1], [w * 0.34, -2], [w * 0.68, 1.5], [w - 13, -1], [w - 2, 10], [w + 1.5, h * 0.5], [w - 1, h - 11], [w - 14, h],
+      ...(w - tail > 34 ? [[(w + tail) / 2 + 4, h + 1.5]] : []), [tail + 13, h], [tail + 8, h + 6], [tail - 1, h + TAIL], [tail - 5, h + 6], [tail - 9, h + 0.5],
+      ...(tail > 34 ? [[tail / 2 + 2, h - 1]] : []), [14, h + 1], [2, h - 9], [-1.5, h * 0.48], [1, 11]
+    ]);
+    // The paper is a little bigger than the line and sits a little off it, like the hijab and its outline
+    const paper = (dx, dy, grow) => blob(edge.map(([x, y]) => [((x - w / 2) * (1 + grow / w) + w / 2 + dx) * K, ((y - h / 2) * (1 + grow / h) + h / 2 + dy) * K]));
+    const line = edge.map(([x, y]) => [x * K, y * K]);
+    return [
+      { d: paper(4, 5, 7), fill: '#D97757' },
+      { d: paper(-1, 1, 9), fill: '#FAF9F5' },
+      { d: brush([...line, line[0], line[1]], 19, 1.7 + TILT[take]), fill: '#141413' }
+    ];
+  };
+  return { draw, TAIL, K };
+})();
+
 // Farah as a puppet: which pose, where her eyes go, what she wears, how she moves. Shared by every place she lives in.
 // The files are joined into one scope, so each place supplies these itself:
 //   calm.matches  whether to skip motion        onScreen()       whether anyone can see her
 //   paint()       draw compose() somewhere      drawBody()       put her at body.pos, turned by bent()
 //   bounds()      [[minX, maxX], [minY, maxY]]  keepPlace(pos)   she was put down or landed here
 //   hitWall()     she is about to bounce        caretPoint(field)  where the text caret is
-//   update()      choose the look again         maySay(occasion), hush(), describe(), hijri(day)
+//   update()      choose the look again         say(line), hush(), mayTalk(), spokeAt(), noteSpoke(ms)
+//   describe()    she looks different now       hijri(day)
 
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -678,7 +722,9 @@ function compose() {
   const size = worn.t >= 1 ? 1 : changing ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
   const behind = turn.t > 0.5, side = Math.max(0.04, Math.abs(Math.cos(Math.PI * turn.t * turn.t * (3 - 2 * turn.t))));
   // The fit makes room for hats, and the head bobs as the mood changes
-  const head = times(times(WEAR.fitOf(fitNow()), scaleAt(505, 0, side, 1)), shift(0, Math.sin(Math.PI * t) * 9));
+  const beat = nodding() ? Math.sin(Math.PI * nod / 8) : 0, lean = beat * 0.07;
+  const sway = times(times(shift(505, 800 + Math.abs(beat) * 20), [Math.cos(lean), Math.sin(lean), -Math.sin(lean), Math.cos(lean), 0, 0]), shift(-505, -800));
+  const head = times(times(times(WEAR.fitOf(fitNow()), scaleAt(505, 0, side, 1)), sway), shift(0, Math.sin(Math.PI * t) * 9));
   // The face turns a little inside the hijab, which reads better than pupils alone at this size
   const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
   const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
@@ -775,8 +821,7 @@ function startIdle(kind, id) {
   played[kind] = id;
   idle = { id, ms: 0, over: shown };
   Object.assign(scenery, { list: [], framed: PLAYS.framed(id), o: 1 });
-  if (kind !== 'idle') maySay(kind);
-  else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
+  if (kind !== 'idle') { if (LINES[kind]) maySay(kind); } else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
 }
 function stopIdle() {
   idle = null;
@@ -822,6 +867,8 @@ function tick() {
     scenery.o = Math.max(0, scenery.o - dt / 200);
     dirty = true;
   }
+  const step = nodding() ? Math.floor(now / 80) % 16 : 0;
+  if (step !== nod) { nod = step; dirty = true; }
   if (stepEyes(now, dt, scene)) dirty = true;
   if (dirty) paint();
 }
@@ -996,6 +1043,48 @@ function setLook(dressed) {
   wear(shown === 'concerned' ? null : tryOn || dressed);
 }
 
+// ---------- What she says: a short line, rarely ----------
+// What she says is in Brazilian Portuguese, on purpose. The rest of the script stays in English.
+const LINES = {
+  idle: ['Sem pressa. Eu moro aqui.', 'Pensei numa coisa. Já esqueci.', 'Eu e esse cursor já somos amigos.', 'Pisca duas vezes se precisar de uma pausa.', 'Eu não tô entediada. Tu que tá.'],
+  late: ['Tá tarde. Só comentando.', 'Cama existe, sabia?', 'Mais uma mensagem e dormir, hein.'],
+  effort: ['Quase. Eu acho.', 'Essa é de mastigar.', 'Não apressa a sobrancelha.'],
+  dizzy: ['Qual dos dois de ti fez isso?', 'De novo! Não. Talvez.'],
+  petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
+  erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
+  shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
+  away: ['Hunf.', 'Tô de mal.'],
+  music: ['Essa eu conheço.', 'Aumenta. Ninguém vai reclamar.', '"{title}". Anotado.', '"{title}" de novo na minha cabeça, obrigada.', '{artist}? Tá, tu tem gosto.'],
+  dinner: ['Três horas sem parar. Já jantou?', 'Banho. Água. Cama. Nessa ordem.', 'Eu durmo em pé. Tu não. Vai.'],
+  ready: ['Terminei lá. Vem ver.', 'Tem resposta pra ti.', 'Ei. Clica em mim.'],
+  lost: ['Não achei o Claude ligado. Teu texto tá salvo aqui.'],
+  woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
+};
+const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines
+const SPEAK_CHANCE = 0.4;
+const SPEAK_MS = 5000;
+let lastLine = '';
+function lineFor(occasion, words = {}) {
+  const all = LINES[occasion], lines = all.filter((line) => (all.length === 1 || line !== lastLine) && (line.match(/{(\w+)}/g) || []).every((slot) => words[slot.slice(1, -1)]));
+  return lines[Math.floor(Math.random() * lines.length)].replace(/{(\w+)}/g, (_, slot) => words[slot]);
+}
+function maySay(occasion, words) {
+  if (!mayTalk() || lastMood === 'concerned' || (tagged && mood === 'neutral')) return;
+  if (Date.now() - spokeAt() < SPEAK_EVERY || Math.random() > SPEAK_CHANCE) return;
+  noteSpoke(Date.now());
+  say(lineFor(occasion, words));
+}
+// Where a balloon of w by h goes in a room of [left, top, right, bottom]: above her, or below when there is no room. The tail keeps pointing at her.
+function balloonSpot(w, h, [l, t, r]) {
+  const [x, y] = body.pos, room = BALLOON.TAIL + 6, below = y - h - room < t + 6;
+  const left = Math.min(Math.max(l + 8, x + SIZE / 2 - w / 2), r - w - 10), tail = Math.round(Math.min(Math.max(24, x + SIZE / 2 - left), w - 24));
+  return { left: Math.round(left), top: Math.round(below ? y + SIZE + room : y - h - room), tail, below };
+}
+
+// ---------- Music: she nods along while something plays ----------
+let music = false, nod = 0; // nod: which of the 16 drawings of a nod is on screen
+const nodding = () => music && !turn.away && !idle && body.mode === 'rest' && !['concerned', 'sleepy'].includes(shown);
+
 // ---------- What to wear: dates first, then the sky, then hours ----------
 // Easter Sunday for a year, since Carnival moves with it
 const easter = (y) => {
@@ -1040,31 +1129,6 @@ const SEL = {
   homeLink: 'a[href="/new"], a[href="/"]'
 };
 
-// ---------- Balloon: the speech bubble's shape, in the same cut paper and brush as the face ----------
-const BALLOON = (() => {
-  const { brush, blob } = FACE.tools, K = 860 / 96; // the brush works in the face's units, the balloon in px
-  const TAIL = 15;
-  const TILT = [0, 0.7]; // the two takes of the wobble
-  // w, h: the text box. tail: where along it the tail starts. below: the balloon hangs under her, so the tail points up.
-  const draw = (w, h, tail, below, take) => {
-    const flip = (pts) => below ? pts.map(([x, y]) => [x, h - y]).reverse() : pts;
-    const edge = flip([
-      [13, 1], [w * 0.34, -2], [w * 0.68, 1.5], [w - 13, -1], [w - 2, 10], [w + 1.5, h * 0.5], [w - 1, h - 11], [w - 14, h],
-      ...(w - tail > 34 ? [[(w + tail) / 2 + 4, h + 1.5]] : []), [tail + 13, h], [tail + 8, h + 6], [tail - 1, h + TAIL], [tail - 5, h + 6], [tail - 9, h + 0.5],
-      ...(tail > 34 ? [[tail / 2 + 2, h - 1]] : []), [14, h + 1], [2, h - 9], [-1.5, h * 0.48], [1, 11]
-    ]);
-    // The paper is a little bigger than the line and sits a little off it, like the hijab and its outline
-    const paper = (dx, dy, grow) => blob(edge.map(([x, y]) => [((x - w / 2) * (1 + grow / w) + w / 2 + dx) * K, ((y - h / 2) * (1 + grow / h) + h / 2 + dy) * K]));
-    const line = edge.map(([x, y]) => [x * K, y * K]);
-    return [
-      { d: paper(4, 5, 7), fill: '#D97757' },
-      { d: paper(-1, 1, 9), fill: '#FAF9F5' },
-      { d: brush([...line, line[0], line[1]], 19, 1.7 + TILT[take]), fill: '#141413' }
-    ];
-  };
-  return { draw, TAIL, K };
-})();
-
 // ---------- Widget ----------
 const SVG = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs, parent) => {
@@ -1107,22 +1171,7 @@ const onScreen = () => !document.hidden && host.style.display !== 'none';
 const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'back turned' : 'mood: ' + shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
 // ---------- Speech bubble: a short line, rarely ----------
-// What she says is in Brazilian Portuguese, on purpose. The rest of the script stays in English.
-const LINES = {
-  idle: ['Sem pressa. Eu moro aqui.', 'Pensei numa coisa. Já esqueci.', 'Eu e esse cursor já somos amigos.', 'Pisca duas vezes se precisar de uma pausa.', 'Eu não tô entediada. Tu que tá.'],
-  late: ['Tá tarde. Só comentando.', 'Cama existe, sabia?', 'Mais uma mensagem e dormir, hein.'],
-  effort: ['Quase. Eu acho.', 'Essa é de mastigar.', 'Não apressa a sobrancelha.'],
-  dizzy: ['Qual dos dois de ti fez isso?', 'De novo! Não. Talvez.'],
-  petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
-  erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
-  shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
-  away: ['Hunf.', 'Tô de mal.'],
-  woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
-};
-const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines, shared by every tab
-const SPEAK_CHANCE = 0.4;
-const SPEAK_MS = 5000;
-let bubbles = GM_getValue('bubbles', true), lastLine = '', hushTimer = 0;
+let bubbles = GM_getValue('bubbles', true), hushTimer = 0;
 const bubble = document.createElement('div'), balloon = document.createElement('div'), words = document.createElement('span');
 bubble.id = 'farah-bubble';
 bubble.lang = 'pt-BR';
@@ -1144,9 +1193,8 @@ function serif() {
 // Above her, or below when there is no room, and always inside the window. The tail keeps pointing at her.
 function placeBubble() {
   if (!speaking) return;
-  const [x, y] = body.pos, w = bubble.offsetWidth, h = bubble.offsetHeight, room = BALLOON.TAIL + 6, below = y - h - room < 6;
-  const left = Math.min(Math.max(8, x + SIZE / 2 - w / 2), innerWidth - w - 10), tail = Math.round(Math.min(Math.max(24, x + SIZE / 2 - left), w - 24));
-  bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(below ? y + SIZE + room : y - h - room)}px)`;
+  const w = bubble.offsetWidth, h = bubble.offsetHeight, { left, top, tail, below } = balloonSpot(w, h, [0, 0, innerWidth, innerHeight]);
+  bubble.style.transform = `translate(${left}px, ${top}px)`;
   const key = [w, h, tail, below, anim.take].join();
   if (key === drawn) return;
   drawn = key;
@@ -1180,13 +1228,9 @@ function say(line) {
   clearTimeout(hushTimer);
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
-function maySay(occasion) {
-  if (!bubbles || hidden || link.out || document.hidden || lastMood === 'concerned' || (tagged && mood === 'neutral')) return;
-  if (Date.now() - GM_getValue('spokeAt', 0) < SPEAK_EVERY || Math.random() > SPEAK_CHANCE) return;
-  GM_setValue('spokeAt', Date.now());
-  const lines = LINES[occasion].filter((line) => line !== lastLine);
-  say(lines[Math.floor(Math.random() * lines.length)]);
-}
+// The last time she spoke is shared by every tab
+const mayTalk = () => bubbles && !hidden && !link.out && !document.hidden;
+const spokeAt = () => GM_getValue('spokeAt', 0), noteSpoke = (at) => GM_setValue('spokeAt', at);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
 // Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
@@ -1572,7 +1616,11 @@ function watch(key, area, now) {
   w.streamStart = streaming ? w.streamStart || now : 0;
   w.tagEl = replyTag(area);
   // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
+  const wasWorking = w.working, before = w.seenTag;
   w.working = streaming && (!w.tagEl || w.tagEl === w.oldTag);
+  w.seenTag = w.tagEl;
+  // A reply is ready: the work ended, or a new tag stands below one that is still there
+  if ((wasWorking && !w.working) || (before && w.tagEl && before !== w.tagEl && before.isConnected)) replyReady();
   if (w.tagEl) w.lastMood = w.tagEl.dataset.farahMood;
   watched.set(key, w);
 }
@@ -1624,7 +1672,7 @@ GM_registerMenuCommand('Preview next accessory', () => {
 GM_registerMenuCommand('Set your birthday', askBirthday);
 GM_registerMenuCommand('Set city for the weather (data by Open-Meteo.com)', askCity);
 GM_registerMenuCommand('Preview next line', () => {
-  const all = Object.values(LINES).flat();
+  const all = Object.values(LINES).flat().filter((line) => !line.includes('{'));
   say(all[(all.indexOf(lastLine) + 1) % all.length]);
 });
 for (const kind of ['idle', 'effort']) {
@@ -1637,8 +1685,9 @@ for (const kind of ['idle', 'effort']) {
 const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
+const DRAFT_MS = 30 * 1000; // how long after loading a new chat may ask for the text written on the desktop
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
-const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
+const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
 function askApp(path, body, done, timeout = 5000) {
   return GM_xmlhttpRequest({
@@ -1691,11 +1740,13 @@ function listen() {
     });
     return;
   }
-  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', {}, (answer) => {
+  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', { music }, (answer) => {
     if (link.wait !== mine) return;
     link.wait = null;
     link.up = !!answer;
     if (!answer) link.retry = Date.now() + RETRY_MS;
+    music = !!answer && !!answer.music;
+    if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
     listen();
   }, 40 * 1000);
@@ -1718,7 +1769,9 @@ const isHere = () => !document.hidden && document.hasFocus();
 // Said on every return, since the app only lets the page you were last in take her out
 function arrived() {
   clearTimeout(link.awayTimer);
-  if (link.key && isHere()) askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView() }, () => {});
+  if (!link.key || !isHere()) return;
+  const fresh = performance.now() < DRAFT_MS && location.pathname === '/new'; // may be the tab that the app opened for a draft
+  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView(), fresh }, (answer) => { if (answer && answer.draft) writeDraft(answer.draft); });
 }
 function left() {
   clearTimeout(link.awayTimer);
@@ -1751,7 +1804,7 @@ function tellApp(dressed) {
   if (!link.key || !(document.hidden ? GM_getValue('out', false) : link.out)) return;
   const now = Date.now(), watching = target.field && performance.now() < target.until;
   const news = {
-    tab: link.tab, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
+    tab: link.tab, bubbles, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
     react: reaction.until > now ? [reaction.id, reaction.until] : null,
     caret: watching ? [...caretPoint(target.field).map(Math.round), Math.round((now + target.until - performance.now()) / 1000) * 1000] : null,
     view: document.hasFocus() ? pageView() : null
@@ -1761,6 +1814,29 @@ function tellApp(dressed) {
   link.told = text;
   link.toldAt = now;
   askApp('/mood', news, () => {});
+}
+// ---------- A reply is ready while you are elsewhere: she waves, and a click on her brings you here ----------
+function replyReady() {
+  if (!link.key || link.calling || isHere() || !GM_getValue('out', false)) return;
+  link.calling = true;
+  const ask = () => askApp('/notice', { tab: link.tab }, (answer) => {
+    if (answer && answer.keep && !isHere()) return ask();
+    link.calling = false;
+    if (answer && answer.go) window.focus(); // Tampermonkey's own, which brings the tab to the front
+  }, 40 * 1000);
+  ask();
+}
+
+// ---------- Text written on the desktop: goes into the composer of a new chat, for you to send ----------
+function writeDraft(text, tries = 0) {
+  const field = currentComposer();
+  if (!field) { if (tries < 60) setTimeout(() => writeDraft(text, tries + 1), 250); return; }
+  field.focus();
+  // Editors read a paste better than typed lines. If this one ignores it, type.
+  const data = new DataTransfer();
+  data.setData('text/plain', text);
+  const ignored = field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  if (ignored) document.execCommand('insertText', false, text);
 }
 function askKey() {
   const typed = prompt('Link code of the Windows app: right-click Farah by the clock and choose "Copy link code". Leave it empty to unlink.', '');

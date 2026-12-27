@@ -16,9 +16,17 @@ The mood comes from a last line such as `[mood: smirk]` in each reply, which the
 
 She also comes along by herself when you go to another tab or window, and goes back when you return to claude.ai. If you threw her out by hand, she stays out until you throw her back. "Follow me to other tabs and windows" in the Tampermonkey menu turns this off.
 
+**What she does on the desktop**
+
+- When a reply is ready and you are elsewhere, she waves and shows a dot. A click on her brings you to the tab.
+- Ctrl+Alt+F opens a balloon to write in, from anywhere. Enter opens a new chat with the text in the composer, and does not send it. Shift+Enter starts a line and Esc closes.
+- She nods along to what Windows says is playing and sometimes comments on it. Titles never leave the app.
+- After three hours without a ten-minute break, late at night, she asks about dinner. Once a night.
+- She steps aside while something fills her screen, such as a film, a game or a presentation.
+
 **With the Claude app for Windows.** Open `farah.[version].mcpb` with it. That adds a tool, `set_mood`, which Claude calls to change her face.
 
-The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret and the size of the page, never the conversation. The code is kept in `.farah` in your user folder.
+The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret, the size of the page and whether a reply is ready, never the conversation. The code is kept in `.farah` in your user folder.
 
 ## Source
 

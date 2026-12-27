@@ -598,7 +598,24 @@ const PLAYS = (() => {
     }
   };
 
-  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy };
+  // A reply is ready: a hand comes up beside her and waves
+  const wave = {
+    clash: [], framed: true,
+    ms: 3400,
+    looks: [[0, 'fond']],
+    draw(ms, take) {
+      const up = ease(span(ms, 0, 350)) - ease(span(ms, 3000, 3400));
+      if (up < 0.03) return [];
+      const { line, cut } = kit(take, 232, 1020 - 330 * up, 1.12, 0.3 * Math.sin(ms / 130) - 0.12);
+      return [
+        ...cut([[-58, 60], [-64, 230], [64, 230], [58, 60], [0, 48]], BLUE),
+        ...cut([[-46, 70], [-60, 6], [-98, -34], [-112, -62], [-92, -76], [-62, -50], [-52, -44], [-58, -116], [-52, -152], [-32, -150], [-24, -112], [-20, -72], [-16, -126], [-6, -170], [14, -168], [18, -124], [18, -74], [30, -114], [46, -148], [64, -140], [60, -102], [50, -58], [70, -76], [90, -92], [102, -78], [88, -44], [66, 4], [50, 70], [0, 78]], IVORY, 12),
+        line([[-20, 6], [6, 14], [30, 2]], 7)
+      ];
+    }
+  };
+
+  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy, wave };
   // What is on screen at a moment of a scene: the pose, the props in front of her, and where the eyes go
   const at = (id, ms, take = 0) => {
     const s = SCENES[id];
@@ -607,4 +624,29 @@ const PLAYS = (() => {
   // Scenes that go with what she is wearing
   const fitting = (ids, worn) => ids.filter((id) => !SCENES[id].clash.includes(worn));
   return { idle: Object.keys(IDLE), effort: Object.keys(EFFORT), at, fitting, ms: (id) => SCENES[id].ms, framed: (id) => !!SCENES[id].framed };
+})();
+
+// ---------- Balloon: the speech bubble's shape, in the same cut paper and brush as the face ----------
+const BALLOON = (() => {
+  const { brush, blob } = FACE.tools, K = 860 / 96; // the brush works in the face's units, the balloon in px
+  const TAIL = 15;
+  const TILT = [0, 0.7]; // the two takes of the wobble
+  // w, h: the text box. tail: where along it the tail starts. below: the balloon hangs under her, so the tail points up.
+  const draw = (w, h, tail, below, take) => {
+    const flip = (pts) => below ? pts.map(([x, y]) => [x, h - y]).reverse() : pts;
+    const edge = flip([
+      [13, 1], [w * 0.34, -2], [w * 0.68, 1.5], [w - 13, -1], [w - 2, 10], [w + 1.5, h * 0.5], [w - 1, h - 11], [w - 14, h],
+      ...(w - tail > 34 ? [[(w + tail) / 2 + 4, h + 1.5]] : []), [tail + 13, h], [tail + 8, h + 6], [tail - 1, h + TAIL], [tail - 5, h + 6], [tail - 9, h + 0.5],
+      ...(tail > 34 ? [[tail / 2 + 2, h - 1]] : []), [14, h + 1], [2, h - 9], [-1.5, h * 0.48], [1, 11]
+    ]);
+    // The paper is a little bigger than the line and sits a little off it, like the hijab and its outline
+    const paper = (dx, dy, grow) => blob(edge.map(([x, y]) => [((x - w / 2) * (1 + grow / w) + w / 2 + dx) * K, ((y - h / 2) * (1 + grow / h) + h / 2 + dy) * K]));
+    const line = edge.map(([x, y]) => [x * K, y * K]);
+    return [
+      { d: paper(4, 5, 7), fill: '#D97757' },
+      { d: paper(-1, 1, 9), fill: '#FAF9F5' },
+      { d: brush([...line, line[0], line[1]], 19, 1.7 + TILT[take]), fill: '#141413' }
+    ];
+  };
+  return { draw, TAIL, K };
 })();

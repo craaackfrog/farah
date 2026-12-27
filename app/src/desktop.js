@@ -7,12 +7,65 @@ let page = null; // [x, y, k]: where the page of the linked browser starts, and 
 const TOSS_SPEED = 1000; // a throw this hard over the browser goes in, as hard as the one that takes her out
 
 const onScreen = () => out && !covered;
-const describe = () => {}, hush = () => {}, maySay = () => {}, drawBody = () => {}, hitWall = () => {};
+const describe = () => {}, drawBody = () => {}, hitWall = () => {};
 let spot = [0, 0]; // where she was last put down or landed
 function keepPlace(pos) { spot = [...pos]; }
 const caretPoint = () => [target.x, target.y];
 function paint() {
-  painted = compose().map(({ m, o, paths }) => ['g ' + [...m, o].join(' '), ...paths.map((p) => `p ${p.fill}\t${p.d}`)].join('\n')).join('\n');
+  const groups = compose();
+  // A dot for a reply that waits
+  if (notices) groups.push({ m: [1, 0, 0, 1, 0, 0], o: 1, paths: [{ d: FACE.tools.disc(190, 175, 62, 62), fill: '#FAF9F5' }, { d: FACE.tools.disc(190, 175, 46, 46), fill: '#C46686' }] });
+  painted = groups.map(({ m, o, paths }) => ['g ' + [...m, o].join(' '), ...paths.map((p) => `p ${p.fill}\t${p.d}`)].join('\n')).join('\n');
+}
+
+// ---------- What she says here: the window measures the words and draws the balloon ----------
+let speech = { line: '', until: 0 }, saidAt = 0, balloonKey = '', forPage = '';
+const mayTalk = () => onScreen() && !writing && (!alive() || voice.news.bubbles !== false);
+const spokeAt = () => saidAt, noteSpoke = (at) => { saidAt = at; };
+function say(line, ms = SPEAK_MS) { lastLine = line; speech = { line, until: clock + ms }; }
+function hush() { speech.until = 0; }
+const words = () => (clock < speech.until && onScreen() && !writing ? speech.line : '');
+// Where a balloon with a box of w by h goes, then its drawing if that changed
+function balloon(w, h) {
+  const middle = body.pos.map((v) => v + SIZE / 2), { left, top, tail, below } = balloonSpot(w, h, (screenAt(...middle) || screens[0]).work);
+  const key = [w, h, tail, below, anim.take].join(), same = key === balloonKey;
+  balloonKey = key;
+  return `${left} ${top}\n` + (same ? '' : ['g', 1 / BALLOON.K, 0, 0, 1 / BALLOON.K, 0, 0, 1].join(' ') + '\n' + BALLOON.draw(w, h, tail, below, anim.take).map((p) => `p ${p.fill}\t${p.d}`).join('\n'));
+}
+
+// ---------- Useful things: replies that wait, music, dinner ----------
+const WAVE_EVERY = 9000, WAVES = 3; // then only the dot stays
+const LONG_SIT = 3 * 60 * 60 * 1000, BREAK_MS = 10 * 60 * 1000, NAG_EVERY = 12 * 60 * 60 * 1000;
+let notices = 0, waves = 0, waveAt = 0, called = false, writing = false;
+let satAt = Date.now(), naggedAt = -Infinity, track = '';
+function setNotices(n) {
+  if (n > notices) { waves = WAVES; waveAt = clock + 800; } // after the face of the new mood
+  notices = n;
+  paint();
+}
+function setMusic(title, artist) {
+  music = title != null;
+  const now = JSON.stringify([title, artist]);
+  if (music && now !== track) {
+    const short = (text) => (text.length > 40 ? text.slice(0, 38).trimEnd() + '...' : text);
+    maySay('music', { title: short(title), artist: short(artist) });
+  }
+  track = now;
+}
+function beUseful(idleMs) {
+  const now = Date.now(), hour = new Date().getHours();
+  if (idleMs > BREAK_MS) satAt = now;
+  if (waves && lastMood === 'concerned') waves = 0; // the dot is enough on a bad day
+  if (waves && clock > waveAt && onScreen() && body.mode === 'rest' && !turn.away) {
+    startIdle('wave', 'wave');
+    if (waves-- === WAVES && mayTalk() && !(tagged && mood === 'neutral')) say(lineFor('ready'), 8000);
+    waveAt = clock + WAVE_EVERY;
+  }
+  if (now - satAt > LONG_SIT && (hour >= 22 || hour < 5) && now - naggedAt > NAG_EVERY && !covered && lastMood !== 'concerned') {
+    naggedAt = now;
+    if (out) { if (mayTalk()) say(lineFor('dinner'), 8000); }
+    else forPage = lineFor('dinner');
+  }
 }
 const holds = ([l, t, r, b], x, y) => x >= l && x < r && y >= t && y < b;
 const screenAt = (x, y) => screens.find((s) => holds(s.all, x, y));
@@ -91,6 +144,7 @@ function step(now, mx, my, idleMs) {
   }
   const slept = Date.now() - active > IDLE_MS;
   active = Date.now() - idleMs;
+  beUseful(idleMs);
   if (now - updateAt > 1000 || (slept && idleMs < 1000)) { updateAt = now; update(); }
   if (now - tickAt > 30) { tickAt = now; tick(); }
   if (body.mode !== 'thrown') tossed = false;
@@ -98,6 +152,13 @@ function step(now, mx, my, idleMs) {
   return [onScreen() ? 1 : 0, body.frame ? 1 : 0, tossed ? 1 : 0, body.pos[0], body.pos[1], tilt, sx, sy, body.speed[0], body.speed[1]];
 }
 function release(clicked) {
+  if (clicked && notices && grab && body.mode !== 'held') {
+    called = true; // the click answers the notice, and is not a poke
+    grab = null;
+    waves = 0;
+    if (idle) stopIdle();
+    return;
+  }
   letGo(clicked);
   tossed = body.mode === 'thrown' && Math.hypot(...body.speed) > TOSS_SPEED;
 }

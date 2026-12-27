@@ -15,6 +15,9 @@ pub const SIZE: f64 = 96.0;
 /// The window around her, with room to turn and stretch.
 pub const ROOM: f64 = 148.0;
 
+/// Room around the box of a balloon, for its tail and its shadow.
+pub const EDGE: f64 = 24.0;
+
 pub struct Step {
     pub visible: bool,
     pub moving: bool,
@@ -50,6 +53,11 @@ impl Puppet {
                 eprintln!("{name}: {e}");
             }
         });
+    }
+
+    /// Calls a function that answers with text.
+    pub fn ask<A: for<'js> IntoArgs<'js>>(&self, name: &str, args: A) -> Option<String> {
+        self.context.with(|ctx| find(&ctx, name).and_then(|f| f.call(args)).catch(&ctx).map_err(|e| eprintln!("{name}: {e}")).ok())
     }
 
     pub fn eval(&self, code: &str) -> String {
@@ -94,12 +102,30 @@ impl Puppet {
         picture.fill_path(&tile, &paint(Color::from_rgba8(217, 119, 87, 255), 1.0), FillRule::Winding, place, None);
         // The same part of the drawing as the SVG's viewBox
         let view = place.pre_scale(SIZE as f32 / 860.0, SIZE as f32 / 860.0).pre_translate(-80.0, -65.0);
-        for group in &self.groups {
-            for (path, color) in &group.paths {
-                picture.fill_path(path, &paint(*color, group.opacity), FillRule::Winding, view.pre_concat(group.matrix), Some(&mask));
-            }
-        }
+        draw(&mut picture, &self.groups, view, Some(&mask));
         picture
+    }
+
+    /// Her speech balloon around a box of `w` by `h`: the corner of the picture on the desktop, and the picture if it changed.
+    pub fn balloon(&self, w: f64, h: f64, scale: f64) -> Option<([f64; 2], Option<Pixmap>)> {
+        let text = self.ask("balloon", (w, h))?;
+        let (corner, drawing) = text.split_once('\n')?;
+        let (x, y) = corner.split_once(' ')?;
+        let corner = [x.parse::<f64>().ok()? - EDGE, y.parse::<f64>().ok()? - EDGE];
+        if drawing.is_empty() {
+            return Some((corner, None));
+        }
+        let mut picture = Pixmap::new(((w + 2.0 * EDGE) * scale).ceil() as u32, ((h + 2.0 * EDGE) * scale).ceil() as u32)?;
+        draw(&mut picture, &read_groups(drawing), Transform::from_translate(EDGE as f32, EDGE as f32).post_scale(scale as f32, scale as f32), None);
+        Some((corner, Some(picture)))
+    }
+}
+
+fn draw(picture: &mut Pixmap, groups: &[Group], view: Transform, mask: Option<&Mask>) {
+    for group in groups {
+        for (path, color) in &group.paths {
+            picture.fill_path(path, &paint(*color, group.opacity), FillRule::Winding, view.pre_concat(group.matrix), mask);
+        }
     }
 }
 
@@ -299,6 +325,55 @@ mod tests {
         p.call("hear", (r#"{"tab":"a","mood":"curious","tagged":true,"since":0,"wear":null,"view":{},"caret":[10,20,9e15]}"#,));
         run(&mut p, 2000, 1000);
         assert_eq!(p.eval("String(eyes.x < -0.5 && eyes.y < -0.5 && eyes.w > 0.9)"), "true");
+    }
+
+    #[test]
+    fn a_waiting_reply_waves_and_takes_the_click() {
+        let mut p = Puppet::new();
+        p.call("startAt", (800.0, 600.0));
+        p.eval("naggedAt = Date.now(); ''");
+        p.call("setNotices", (1,));
+        run(&mut p, 0, 2000);
+        assert_eq!(p.eval("idle.id"), "wave");
+        assert_eq!(p.eval("String(LINES.ready.includes(words()))"), "true");
+        let ([x, y], picture) = p.balloon(150.0, 50.0, 1.0).unwrap();
+        assert!(picture.is_some() && y + EDGE + 50.0 < 600.0 && x > 700.0, "above her: {x} {y}");
+        p.call("press", (820.0, 620.0));
+        p.call("release", (true,));
+        assert_eq!(p.eval("String(called) + pokes"), "true0");
+    }
+
+    #[test]
+    fn dinner_is_asked_once_a_night() {
+        let mut p = Puppet::new();
+        p.call("startAt", (800.0, 600.0));
+        p.eval("Date.prototype.getHours = () => 23; satAt = Date.now() - 2 * 36e5; ''");
+        run(&mut p, 0, 100);
+        assert_eq!(p.eval("words()"), "", "two hours are fine");
+        p.eval("satAt = Date.now() - 4 * 36e5; ''");
+        run(&mut p, 100, 100);
+        assert_eq!(p.eval("String(LINES.dinner.includes(words()))"), "true");
+        run(&mut p, 200, 9000);
+        assert_eq!(p.eval("words()"), "");
+        p.call("setOut", (false,));
+        p.eval("naggedAt = -Infinity; ''");
+        run(&mut p, 9200, 100);
+        assert_eq!(p.eval("String(LINES.dinner.includes(forPage))"), "true", "in the page, the page says it");
+    }
+
+    #[test]
+    fn she_nods_to_music_only_when_free() {
+        let mut p = Puppet::new();
+        p.call("startAt", (800.0, 600.0));
+        p.eval("saidAt = 0; Math.random = () => 0.3; nextIdle = Infinity; ''");
+        p.call("setMusic", ("A very long song name that would not fit in a balloon at all", ""));
+        assert_eq!(p.eval("String(nodding() && !/[{}]/.test(words()) && words().length < 70)"), "true");
+        run(&mut p, 0, 200);
+        assert_eq!(p.eval("String(nod > 0)"), "true");
+        p.eval("shown = 'concerned'; ''");
+        assert_eq!(p.eval("String(nodding())"), "false");
+        p.call("setMusic", (None::<String>, None::<String>));
+        assert_eq!(p.eval("String(music)"), "false");
     }
 
     #[test]

@@ -4,8 +4,9 @@
 const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
+const DRAFT_MS = 30 * 1000; // how long after loading a new chat may ask for the text written on the desktop
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
-const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
+const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
 function askApp(path, body, done, timeout = 5000) {
   return GM_xmlhttpRequest({
@@ -58,11 +59,13 @@ function listen() {
     });
     return;
   }
-  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', {}, (answer) => {
+  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', { music }, (answer) => {
     if (link.wait !== mine) return;
     link.wait = null;
     link.up = !!answer;
     if (!answer) link.retry = Date.now() + RETRY_MS;
+    music = !!answer && !!answer.music;
+    if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
     listen();
   }, 40 * 1000);
@@ -85,7 +88,9 @@ const isHere = () => !document.hidden && document.hasFocus();
 // Said on every return, since the app only lets the page you were last in take her out
 function arrived() {
   clearTimeout(link.awayTimer);
-  if (link.key && isHere()) askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView() }, () => {});
+  if (!link.key || !isHere()) return;
+  const fresh = performance.now() < DRAFT_MS && location.pathname === '/new'; // may be the tab that the app opened for a draft
+  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView(), fresh }, (answer) => { if (answer && answer.draft) writeDraft(answer.draft); });
 }
 function left() {
   clearTimeout(link.awayTimer);
@@ -118,7 +123,7 @@ function tellApp(dressed) {
   if (!link.key || !(document.hidden ? GM_getValue('out', false) : link.out)) return;
   const now = Date.now(), watching = target.field && performance.now() < target.until;
   const news = {
-    tab: link.tab, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
+    tab: link.tab, bubbles, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
     react: reaction.until > now ? [reaction.id, reaction.until] : null,
     caret: watching ? [...caretPoint(target.field).map(Math.round), Math.round((now + target.until - performance.now()) / 1000) * 1000] : null,
     view: document.hasFocus() ? pageView() : null
@@ -128,6 +133,29 @@ function tellApp(dressed) {
   link.told = text;
   link.toldAt = now;
   askApp('/mood', news, () => {});
+}
+// ---------- A reply is ready while you are elsewhere: she waves, and a click on her brings you here ----------
+function replyReady() {
+  if (!link.key || link.calling || isHere() || !GM_getValue('out', false)) return;
+  link.calling = true;
+  const ask = () => askApp('/notice', { tab: link.tab }, (answer) => {
+    if (answer && answer.keep && !isHere()) return ask();
+    link.calling = false;
+    if (answer && answer.go) window.focus(); // Tampermonkey's own, which brings the tab to the front
+  }, 40 * 1000);
+  ask();
+}
+
+// ---------- Text written on the desktop: goes into the composer of a new chat, for you to send ----------
+function writeDraft(text, tries = 0) {
+  const field = currentComposer();
+  if (!field) { if (tries < 60) setTimeout(() => writeDraft(text, tries + 1), 250); return; }
+  field.focus();
+  // Editors read a paste better than typed lines. If this one ignores it, type.
+  const data = new DataTransfer();
+  data.setData('text/plain', text);
+  const ignored = field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  if (ignored) document.execCommand('insertText', false, text);
 }
 function askKey() {
   const typed = prompt('Link code of the Windows app: right-click Farah by the clock and choose "Copy link code". Leave it empty to unlink.', '');

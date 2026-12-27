@@ -4,7 +4,8 @@
 //   paint()       draw compose() somewhere      drawBody()       put her at body.pos, turned by bent()
 //   bounds()      [[minX, maxX], [minY, maxY]]  keepPlace(pos)   she was put down or landed here
 //   hitWall()     she is about to bounce        caretPoint(field)  where the text caret is
-//   update()      choose the look again         maySay(occasion), hush(), describe(), hijri(day)
+//   update()      choose the look again         say(line), hush(), mayTalk(), spokeAt(), noteSpoke(ms)
+//   describe()    she looks different now       hijri(day)
 
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -43,7 +44,9 @@ function compose() {
   const size = worn.t >= 1 ? 1 : changing ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
   const behind = turn.t > 0.5, side = Math.max(0.04, Math.abs(Math.cos(Math.PI * turn.t * turn.t * (3 - 2 * turn.t))));
   // The fit makes room for hats, and the head bobs as the mood changes
-  const head = times(times(WEAR.fitOf(fitNow()), scaleAt(505, 0, side, 1)), shift(0, Math.sin(Math.PI * t) * 9));
+  const beat = nodding() ? Math.sin(Math.PI * nod / 8) : 0, lean = beat * 0.07;
+  const sway = times(times(shift(505, 800 + Math.abs(beat) * 20), [Math.cos(lean), Math.sin(lean), -Math.sin(lean), Math.cos(lean), 0, 0]), shift(-505, -800));
+  const head = times(times(times(WEAR.fitOf(fitNow()), scaleAt(505, 0, side, 1)), sway), shift(0, Math.sin(Math.PI * t) * 9));
   // The face turns a little inside the hijab, which reads better than pupils alone at this size
   const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
   const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
@@ -140,8 +143,7 @@ function startIdle(kind, id) {
   played[kind] = id;
   idle = { id, ms: 0, over: shown };
   Object.assign(scenery, { list: [], framed: PLAYS.framed(id), o: 1 });
-  if (kind !== 'idle') maySay(kind);
-  else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
+  if (kind !== 'idle') { if (LINES[kind]) maySay(kind); } else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
 }
 function stopIdle() {
   idle = null;
@@ -187,6 +189,8 @@ function tick() {
     scenery.o = Math.max(0, scenery.o - dt / 200);
     dirty = true;
   }
+  const step = nodding() ? Math.floor(now / 80) % 16 : 0;
+  if (step !== nod) { nod = step; dirty = true; }
   if (stepEyes(now, dt, scene)) dirty = true;
   if (dirty) paint();
 }
@@ -360,6 +364,48 @@ function setLook(dressed) {
   // A costume is wrong when someone is having a bad time
   wear(shown === 'concerned' ? null : tryOn || dressed);
 }
+
+// ---------- What she says: a short line, rarely ----------
+// What she says is in Brazilian Portuguese, on purpose. The rest of the script stays in English.
+const LINES = {
+  idle: ['Sem pressa. Eu moro aqui.', 'Pensei numa coisa. Já esqueci.', 'Eu e esse cursor já somos amigos.', 'Pisca duas vezes se precisar de uma pausa.', 'Eu não tô entediada. Tu que tá.'],
+  late: ['Tá tarde. Só comentando.', 'Cama existe, sabia?', 'Mais uma mensagem e dormir, hein.'],
+  effort: ['Quase. Eu acho.', 'Essa é de mastigar.', 'Não apressa a sobrancelha.'],
+  dizzy: ['Qual dos dois de ti fez isso?', 'De novo! Não. Talvez.'],
+  petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
+  erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
+  shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
+  away: ['Hunf.', 'Tô de mal.'],
+  music: ['Essa eu conheço.', 'Aumenta. Ninguém vai reclamar.', '"{title}". Anotado.', '"{title}" de novo na minha cabeça, obrigada.', '{artist}? Tá, tu tem gosto.'],
+  dinner: ['Três horas sem parar. Já jantou?', 'Banho. Água. Cama. Nessa ordem.', 'Eu durmo em pé. Tu não. Vai.'],
+  ready: ['Terminei lá. Vem ver.', 'Tem resposta pra ti.', 'Ei. Clica em mim.'],
+  lost: ['Não achei o Claude ligado. Teu texto tá salvo aqui.'],
+  woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
+};
+const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines
+const SPEAK_CHANCE = 0.4;
+const SPEAK_MS = 5000;
+let lastLine = '';
+function lineFor(occasion, words = {}) {
+  const all = LINES[occasion], lines = all.filter((line) => (all.length === 1 || line !== lastLine) && (line.match(/{(\w+)}/g) || []).every((slot) => words[slot.slice(1, -1)]));
+  return lines[Math.floor(Math.random() * lines.length)].replace(/{(\w+)}/g, (_, slot) => words[slot]);
+}
+function maySay(occasion, words) {
+  if (!mayTalk() || lastMood === 'concerned' || (tagged && mood === 'neutral')) return;
+  if (Date.now() - spokeAt() < SPEAK_EVERY || Math.random() > SPEAK_CHANCE) return;
+  noteSpoke(Date.now());
+  say(lineFor(occasion, words));
+}
+// Where a balloon of w by h goes in a room of [left, top, right, bottom]: above her, or below when there is no room. The tail keeps pointing at her.
+function balloonSpot(w, h, [l, t, r]) {
+  const [x, y] = body.pos, room = BALLOON.TAIL + 6, below = y - h - room < t + 6;
+  const left = Math.min(Math.max(l + 8, x + SIZE / 2 - w / 2), r - w - 10), tail = Math.round(Math.min(Math.max(24, x + SIZE / 2 - left), w - 24));
+  return { left: Math.round(left), top: Math.round(below ? y + SIZE + room : y - h - room), tail, below };
+}
+
+// ---------- Music: she nods along while something plays ----------
+let music = false, nod = 0; // nod: which of the 16 drawings of a nod is on screen
+const nodding = () => music && !turn.away && !idle && body.mode === 'rest' && !['concerned', 'sleepy'].includes(shown);
 
 // ---------- What to wear: dates first, then the sky, then hours ----------
 // Easter Sunday for a year, since Carnival moves with it
