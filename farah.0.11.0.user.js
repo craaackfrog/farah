@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.10.0
+// @version      0.11.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -761,7 +761,7 @@ const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'b
 
 const between = ([min, max]) => min + Math.random() * (max - min);
 
-// ---------- Gaze: she always watches the caret while you type, and the mouse only now and then. Only positions are read, never the text. ----------
+// ---------- Gaze: she always watches the caret while you type, and the mouse only now and then. This part only reads positions. ----------
 const target = { x: 0, y: 0, field: null, moved: false, until: 0, next: 0 };
 const aim = { x: 0, y: 0 };
 let typedAt = -Infinity;
@@ -1021,6 +1021,30 @@ host.addEventListener('pointermove', (e) => {
   if (!petted) react('fond', 2200);
   else if (reaction.until < Date.now() + 1500) react('fond', 2200);
 });
+
+// ---------- Draft: reacts to how you write. The text is read on this page only, and nothing of it is stored or sent. ----------
+const LONG_DRAFT = 600; // characters
+const draft = { length: 0, loud: false, erasedAt: -Infinity };
+addEventListener('keydown', (e) => {
+  if (!e.target.closest?.(SEL.composer)) return;
+  const cut = (e.ctrlKey || e.metaKey) && /^[xz]$/i.test(e.key);
+  if (e.key === 'Backspace' || e.key === 'Delete' || cut) draft.erasedAt = performance.now();
+  else if (e.key === 'Enter') draft.erasedAt = -Infinity;
+}, { passive: true, capture: true });
+function readDraft() {
+  const field = [...document.querySelectorAll(SEL.composer)].find(visible), now = performance.now();
+  const text = field ? field.textContent.trim() : '', before = draft.length, erased = now - draft.erasedAt < 1000;
+  // Counts down one key at a time too, so the longest draft since it was last empty is what matters
+  draft.length = text ? Math.max(before, text.length) : 0;
+  const letters = text.slice(-24).replace(/[^\p{L}]/gu, ''), capitals = letters.replace(/[^\p{Lu}]/gu, '').length;
+  const loud = letters.length >= 12 && capitals / letters.length > 0.85, fresh = now - typedAt < 1500;
+  const shouted = loud && !draft.loud && fresh;
+  draft.loud = loud;
+  if (turn.away || lastMood === 'concerned') return;
+  if (!text && before >= 20 && erased) react('skeptical', 2800);
+  else if (shouted) react('startled', 2000);
+  else if (text.length > LONG_DRAFT && fresh && reaction.until < Date.now() + 1000) react('focused', READ_MS);
+}
 
 let grab = null;
 function take() {
@@ -1380,7 +1404,7 @@ let queued = false;
 new MutationObserver(() => {
   if (queued) return;
   queued = true;
-  setTimeout(() => { queued = false; update(); }, 120);
+  setTimeout(() => { queued = false; readDraft(); update(); }, 120);
 }).observe(document.body, { childList: true, characterData: true, subtree: true, attributeFilter: ['data-is-streaming'] });
 addEventListener('resize', place);
 setInterval(update, 1000); // layout shifts and timers that change no nodes
