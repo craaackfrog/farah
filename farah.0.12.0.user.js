@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.11.0
+// @version      0.12.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -35,7 +35,7 @@ const SEL = {
   composer: '[contenteditable="true"][aria-label*="prompt"], [contenteditable="true"][role="textbox"], [contenteditable="true"].ProseMirror',
   streaming: 'button[aria-label="Stop response"], [data-is-streaming="true"]',
   sent: '[data-testid="user-message"]',
-  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face',
+  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble',
   homeLink: 'a[href="/new"], a[href="/"]'
 };
 
@@ -681,6 +681,54 @@ props.style.transition = 'opacity 0.2s';
 host.append(svg);
 document.body.append(host);
 
+// ---------- Speech bubble: a short line, rarely ----------
+const LINES = {
+  idle: ['Take your time. I live here.', 'I had a thought. It left.', 'This cursor and I are friends now.', 'Blink twice if you need a break.', 'I am not bored. You are bored.'],
+  late: ['It is late. Just saying.', 'Bed exists, you know.', 'One more prompt, then sleep.'],
+  effort: ['Almost. Probably.', 'This one is a chewy one.', 'Do not rush the brows.'],
+  dizzy: ['Which one of you did that?', 'Again. No. Maybe.'],
+  petted: ['Fine. Five more minutes.', 'I will allow it.'],
+  erased: ['I saw that.', 'It was good, too.'],
+  shouting: ['I can hear you.', 'Inside voice.'],
+  away: ['Hmph.', 'I am facing the wall now.']
+};
+const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines, shared by every tab
+const SPEAK_CHANCE = 0.4;
+const SPEAK_MS = 5000;
+let bubbles = GM_getValue('bubbles', true), lastLine = '', hushTimer = 0;
+const bubble = document.createElement('div');
+bubble.id = 'farah-bubble';
+bubble.setAttribute('aria-hidden', 'true');
+Object.assign(bubble.style, {
+  position: 'fixed', left: '0', top: '0', zIndex: '41', maxWidth: '190px', padding: '8px 12px', boxSizing: 'border-box', pointerEvents: 'none', opacity: '0', transition: 'opacity 0.25s',
+  background: '#FAF9F5', color: '#141413', border: '2px solid #141413', borderRadius: '14px', font: '500 13px/1.35 system-ui, sans-serif'
+});
+document.body.append(bubble);
+// Above her, or below when there is no room, and always inside the window
+function placeBubble() {
+  if (bubble.style.opacity === '0') return;
+  const [x, y] = body.pos, w = bubble.offsetWidth, h = bubble.offsetHeight, over = y - h - 8;
+  bubble.style.transform = `translate(${Math.round(Math.min(Math.max(4, x + SIZE / 2 - w / 2), innerWidth - w - 4))}px, ${Math.round(over >= 4 ? over : y + SIZE + 8)}px)`;
+}
+function hush() {
+  clearTimeout(hushTimer);
+  bubble.style.opacity = '0';
+}
+function say(line) {
+  bubble.textContent = lastLine = line;
+  bubble.style.opacity = '1';
+  placeBubble();
+  clearTimeout(hushTimer);
+  hushTimer = setTimeout(hush, SPEAK_MS);
+}
+function maySay(occasion) {
+  if (!bubbles || hidden || document.hidden || lastMood === 'concerned' || (tagEl && mood === 'neutral')) return;
+  if (Date.now() - GM_getValue('spokeAt', 0) < SPEAK_EVERY || Math.random() > SPEAK_CHANCE) return;
+  GM_setValue('spokeAt', Date.now());
+  const lines = LINES[occasion].filter((line) => line !== lastLine);
+  say(lines[Math.floor(Math.random() * lines.length)]);
+}
+
 // ---------- Animation ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0, cover: true };
@@ -817,6 +865,8 @@ function startIdle(kind, id) {
   played[kind] = id;
   idle = { id, ms: 0, over: shown };
   (PLAYS.framed(id) ? svg : head).append(props);
+  if (kind !== 'idle') maySay(kind);
+  else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
   props.replaceChildren();
   props.style.opacity = '1';
 }
@@ -895,7 +945,7 @@ function place() {
   if (body.mode !== 'rest') return;
   const found = hidden ? null : composerBox(), appearing = host.style.display === 'none';
   host.style.display = found ? 'block' : 'none';
-  if (!found) return;
+  if (!found) return hush();
   const { box, column } = found, room = (column ? column.right : innerWidth) - box.right;
   let x, y;
   if (offset) { x = box.right + offset.x; y = box.top + offset.y; }
@@ -925,6 +975,7 @@ function drawBody() {
   const still = !body.frame;
   host.style.transform = `translate(${still ? Math.round(x) : x.toFixed(2)}px, ${still ? Math.round(y) : y.toFixed(2)}px)`
     + (still ? '' : ` rotate(${body.tilt.toFixed(2)}deg) scale(${(1 - sx + sy * 0.6).toFixed(3)}, ${(1 - sy + sx * 0.6).toFixed(3)})`);
+  placeBubble();
 }
 // Put her exactly on the goal, with no motion left
 function settle() {
@@ -992,6 +1043,8 @@ function turnAway(away) {
   turn.away = away;
   pokes = 0;
   if (idle) stopIdle();
+  if (away) maySay('away');
+  else hush();
   if (calm.matches) { turn.t = away ? 1 : 0; paint(); }
   describe();
 }
@@ -1018,7 +1071,7 @@ host.addEventListener('pointermove', (e) => {
   if (pace > STROKE.slowest) stroke.far += far;
   if (stroke.far < STROKE.length) return;
   const petted = reaction.id === 'fond' && reaction.until > Date.now();
-  if (!petted) react('fond', 2200);
+  if (!petted) { react('fond', 2200); maySay('petted'); }
   else if (reaction.until < Date.now() + 1500) react('fond', 2200);
 });
 
@@ -1041,8 +1094,8 @@ function readDraft() {
   const shouted = loud && !draft.loud && fresh;
   draft.loud = loud;
   if (turn.away || lastMood === 'concerned') return;
-  if (!text && before >= 20 && erased) react('skeptical', 2800);
-  else if (shouted) react('startled', 2000);
+  if (!text && before >= 20 && erased) { react('skeptical', 2800); maySay('erased'); }
+  else if (shouted) { react('startled', 2000); maySay('shouting'); }
   else if (text.length > LONG_DRAFT && fresh && reaction.until < Date.now() + 1000) react('focused', READ_MS);
 }
 
@@ -1411,6 +1464,7 @@ setInterval(update, 1000); // layout shifts and timers that change no nodes
 
 GM_registerMenuCommand('Show or hide the face', () => { GM_setValue('hidden', hidden = !hidden); place(); });
 GM_registerMenuCommand('Show or hide the tab icon', toggleIcon);
+GM_registerMenuCommand('Turn the speech bubble on or off', () => { GM_setValue('bubbles', bubbles = !bubbles); if (!bubbles) hush(); });
 GM_registerMenuCommand('Reset position', () => { GM_setValue('offset', offset = null); place(); });
 GM_registerMenuCommand('Copy diagnostics', () => GM_setClipboard(diagnostics()));
 GM_registerMenuCommand('Preview next mood', () => {
@@ -1425,6 +1479,10 @@ GM_registerMenuCommand('Preview next accessory', () => {
 });
 GM_registerMenuCommand('Set your birthday', askBirthday);
 GM_registerMenuCommand('Set city for the weather (data by Open-Meteo.com)', askCity);
+GM_registerMenuCommand('Preview next line', () => {
+  const all = Object.values(LINES).flat();
+  say(all[(all.indexOf(lastLine) + 1) % all.length]);
+});
 for (const kind of ['idle', 'effort']) {
   GM_registerMenuCommand('Preview next ' + kind, () => startIdle(kind, PLAYS[kind][(PLAYS[kind].indexOf(played[kind]) + 1) % PLAYS[kind].length]));
 }
