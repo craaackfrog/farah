@@ -4,6 +4,8 @@
 
 mod link;
 mod mcp;
+#[cfg(windows)]
+mod music;
 mod puppet;
 #[cfg(windows)]
 mod window;

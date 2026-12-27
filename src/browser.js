@@ -11,31 +11,6 @@ const SEL = {
   homeLink: 'a[href="/new"], a[href="/"]'
 };
 
-// ---------- Balloon: the speech bubble's shape, in the same cut paper and brush as the face ----------
-const BALLOON = (() => {
-  const { brush, blob } = FACE.tools, K = 860 / 96; // the brush works in the face's units, the balloon in px
-  const TAIL = 15;
-  const TILT = [0, 0.7]; // the two takes of the wobble
-  // w, h: the text box. tail: where along it the tail starts. below: the balloon hangs under her, so the tail points up.
-  const draw = (w, h, tail, below, take) => {
-    const flip = (pts) => below ? pts.map(([x, y]) => [x, h - y]).reverse() : pts;
-    const edge = flip([
-      [13, 1], [w * 0.34, -2], [w * 0.68, 1.5], [w - 13, -1], [w - 2, 10], [w + 1.5, h * 0.5], [w - 1, h - 11], [w - 14, h],
-      ...(w - tail > 34 ? [[(w + tail) / 2 + 4, h + 1.5]] : []), [tail + 13, h], [tail + 8, h + 6], [tail - 1, h + TAIL], [tail - 5, h + 6], [tail - 9, h + 0.5],
-      ...(tail > 34 ? [[tail / 2 + 2, h - 1]] : []), [14, h + 1], [2, h - 9], [-1.5, h * 0.48], [1, 11]
-    ]);
-    // The paper is a little bigger than the line and sits a little off it, like the hijab and its outline
-    const paper = (dx, dy, grow) => blob(edge.map(([x, y]) => [((x - w / 2) * (1 + grow / w) + w / 2 + dx) * K, ((y - h / 2) * (1 + grow / h) + h / 2 + dy) * K]));
-    const line = edge.map(([x, y]) => [x * K, y * K]);
-    return [
-      { d: paper(4, 5, 7), fill: '#D97757' },
-      { d: paper(-1, 1, 9), fill: '#FAF9F5' },
-      { d: brush([...line, line[0], line[1]], 19, 1.7 + TILT[take]), fill: '#141413' }
-    ];
-  };
-  return { draw, TAIL, K };
-})();
-
 // ---------- Widget ----------
 const SVG = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs, parent) => {
@@ -78,22 +53,7 @@ const onScreen = () => !document.hidden && host.style.display !== 'none';
 const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'back turned' : 'mood: ' + shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
 // ---------- Speech bubble: a short line, rarely ----------
-// What she says is in Brazilian Portuguese, on purpose. The rest of the script stays in English.
-const LINES = {
-  idle: ['Sem pressa. Eu moro aqui.', 'Pensei numa coisa. Já esqueci.', 'Eu e esse cursor já somos amigos.', 'Pisca duas vezes se precisar de uma pausa.', 'Eu não tô entediada. Tu que tá.'],
-  late: ['Tá tarde. Só comentando.', 'Cama existe, sabia?', 'Mais uma mensagem e dormir, hein.'],
-  effort: ['Quase. Eu acho.', 'Essa é de mastigar.', 'Não apressa a sobrancelha.'],
-  dizzy: ['Qual dos dois de ti fez isso?', 'De novo! Não. Talvez.'],
-  petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
-  erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
-  shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
-  away: ['Hunf.', 'Tô de mal.'],
-  woken: ['Eu não tava dormindo. Eu tava piscando devagar.', 'Quem foi? Ah. Tu.', 'Eu tava sonhando com gatinho.']
-};
-const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines, shared by every tab
-const SPEAK_CHANCE = 0.4;
-const SPEAK_MS = 5000;
-let bubbles = GM_getValue('bubbles', true), lastLine = '', hushTimer = 0;
+let bubbles = GM_getValue('bubbles', true), hushTimer = 0;
 const bubble = document.createElement('div'), balloon = document.createElement('div'), words = document.createElement('span');
 bubble.id = 'farah-bubble';
 bubble.lang = 'pt-BR';
@@ -115,9 +75,8 @@ function serif() {
 // Above her, or below when there is no room, and always inside the window. The tail keeps pointing at her.
 function placeBubble() {
   if (!speaking) return;
-  const [x, y] = body.pos, w = bubble.offsetWidth, h = bubble.offsetHeight, room = BALLOON.TAIL + 6, below = y - h - room < 6;
-  const left = Math.min(Math.max(8, x + SIZE / 2 - w / 2), innerWidth - w - 10), tail = Math.round(Math.min(Math.max(24, x + SIZE / 2 - left), w - 24));
-  bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(below ? y + SIZE + room : y - h - room)}px)`;
+  const w = bubble.offsetWidth, h = bubble.offsetHeight, { left, top, tail, below } = balloonSpot(w, h, [0, 0, innerWidth, innerHeight]);
+  bubble.style.transform = `translate(${left}px, ${top}px)`;
   const key = [w, h, tail, below, anim.take].join();
   if (key === drawn) return;
   drawn = key;
@@ -151,13 +110,9 @@ function say(line) {
   clearTimeout(hushTimer);
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
-function maySay(occasion) {
-  if (!bubbles || hidden || link.out || document.hidden || lastMood === 'concerned' || (tagged && mood === 'neutral')) return;
-  if (Date.now() - GM_getValue('spokeAt', 0) < SPEAK_EVERY || Math.random() > SPEAK_CHANCE) return;
-  GM_setValue('spokeAt', Date.now());
-  const lines = LINES[occasion].filter((line) => line !== lastLine);
-  say(lines[Math.floor(Math.random() * lines.length)]);
-}
+// The last time she spoke is shared by every tab
+const mayTalk = () => bubbles && !hidden && !link.out && !document.hidden;
+const spokeAt = () => GM_getValue('spokeAt', 0), noteSpoke = (at) => GM_setValue('spokeAt', at);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
 // Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
@@ -543,7 +498,11 @@ function watch(key, area, now) {
   w.streamStart = streaming ? w.streamStart || now : 0;
   w.tagEl = replyTag(area);
   // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
+  const wasWorking = w.working, before = w.seenTag;
   w.working = streaming && (!w.tagEl || w.tagEl === w.oldTag);
+  w.seenTag = w.tagEl;
+  // A reply is ready: the work ended, or a new tag stands below one that is still there
+  if ((wasWorking && !w.working) || (before && w.tagEl && before !== w.tagEl && before.isConnected)) replyReady();
   if (w.tagEl) w.lastMood = w.tagEl.dataset.farahMood;
   watched.set(key, w);
 }
@@ -595,7 +554,7 @@ GM_registerMenuCommand('Preview next accessory', () => {
 GM_registerMenuCommand('Set your birthday', askBirthday);
 GM_registerMenuCommand('Set city for the weather (data by Open-Meteo.com)', askCity);
 GM_registerMenuCommand('Preview next line', () => {
-  const all = Object.values(LINES).flat();
+  const all = Object.values(LINES).flat().filter((line) => !line.includes('{'));
   say(all[(all.indexOf(lastLine) + 1) % all.length]);
 });
 for (const kind of ['idle', 'effort']) {

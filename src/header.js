@@ -11,6 +11,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
+// @grant        window.focus
 // @connect      api.open-meteo.com
 // @connect      geocoding-api.open-meteo.com
 // @connect      127.0.0.1
