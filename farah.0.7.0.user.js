@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.6.0
+// @version      0.7.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -166,6 +166,7 @@ const FACE = (() => {
     strain: both({ dy: 14, inner: 28 }, open({ lid: 10, r: 14 }), 'grit', warm),
     strain_shut: both({ dy: 10, inner: 30 }, ['shut', { y: 506 }], 'grit', warm),
     overheat: both({ dy: -4, tilt: 26 }, open({ r: 11, wide: 10 }), 'pressed', { cheeks: [[[380, 552], [430, 540], [460, 574], [426, 606], [380, 592]], [[553, 556], [602, 540], [636, 576], [600, 608], [556, 592]]], tint: PINK }),
+    dizzy: both({ dy: -10, tilt: 22 }, open({ r: 0, wide: 12 }), 'sideways'),
     watch: both({ dy: -12, arch: 6 }, open({ r: 18, wide: 5 }), 'small'),
     crossed: both({ dy: -12, tilt: 12 }, open({ look: 17, up: 9, r: 16, wide: 4 }), 'small', { eyeR: open({ look: -17, up: 9, r: 16, wide: 4 }) })
   };
@@ -606,7 +607,28 @@ const PLAYS = (() => {
     }
   };
 
-  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT };
+  // Shaken or thrown too hard: her eyes turn into spirals and she sees stars
+  const dizzy = {
+    ms: 5200,
+    looks: [[0, 'dizzy'], [4300, 'offended']],
+    draw(ms, take) {
+      const fade = Math.min(1, ms / 250) * (1 - span(ms, 4000, 4300));
+      if (fade < 0.05) return [];
+      const swirl = Array.from({ length: 15 }, (_, i) => { const a = i * 0.9, r = 4 + i * 2.5; return [r * Math.cos(a), r * Math.sin(a)]; });
+      const eyes = [[440, 1], [570, -1]].flatMap(([x, way]) => {
+        const { line, dot } = kit(take, x, 496, fade, way * ms / 170);
+        return [dot(0, 0, 50), dot(0, 0, 42, IVORY), line(swirl, 9)];
+      });
+      // Stars circle the head; the ones at the back are smaller
+      const stars = [0, 1, 2, 3].map((i) => {
+        const a = ms / 420 + i * Math.PI / 2, near = 0.75 + 0.25 * Math.sin(a), { cut } = kit(take, 505 + 290 * Math.cos(a), 215 + 60 * Math.sin(a), fade * near, a);
+        return cut(Array.from({ length: 10 }, (_, k) => { const b = k / 10 * 2 * Math.PI, r = k % 2 ? 22 : 52; return [r * Math.cos(b), r * Math.sin(b)]; }), STRAW, 12);
+      });
+      return [...eyes, ...stars.flat()];
+    }
+  };
+
+  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy };
   // What is on screen at a moment of a scene: the pose, the props in front of her, and where the eyes go
   const at = (id, ms, take = 0) => {
     const s = SCENES[id];
@@ -871,9 +893,10 @@ const PULL = 400, DRAG = 24.5; // spring towards the goal; less drag overshoots 
 const SLIDE = 2.2; // how fast a throw loses speed
 const BOUNCE = 0.55; // share of the speed kept after hitting an edge
 const TOP_SPEED = 3800; // px per second
+const WILD_SPEED = 1200; // faster than this makes her dizzy little by little
 const THROW_SPEED = 220; // slower than this is putting her down, not throwing her
 // mode: rest (goal is her place), held (goal follows the hand) or thrown (no goal)
-const body = { mode: 'rest', pos: [0, 0], speed: [0, 0], goal: [0, 0], tilt: 0, spin: 0, squash: [0, 0], frame: 0, at: 0 };
+const body = { mode: 'rest', pos: [0, 0], speed: [0, 0], goal: [0, 0], tilt: 0, spin: 0, squash: [0, 0], whirl: 0, frame: 0, at: 0 };
 
 function drawBody() {
   const [x, y] = body.pos, [sx, sy] = body.squash;
@@ -884,7 +907,7 @@ function drawBody() {
 // Put her exactly on the goal, with no motion left
 function settle() {
   cancelAnimationFrame(body.frame);
-  Object.assign(body, { mode: body.mode === 'held' ? 'held' : 'rest', pos: [...body.goal], speed: [0, 0], tilt: 0, spin: 0, squash: [0, 0], frame: 0 });
+  Object.assign(body, { mode: body.mode === 'held' ? 'held' : 'rest', pos: [...body.goal], speed: [0, 0], tilt: 0, spin: 0, squash: [0, 0], whirl: 0, frame: 0 });
   drawBody();
 }
 function wake() {
@@ -910,6 +933,8 @@ function stepBody(dt) {
       pos[i] = inside;
     }
   }
+  const pace = Math.hypot(...speed);
+  body.whirl = body.mode === 'rest' ? 0 : Math.max(0, body.whirl + (pace > WILD_SPEED ? pace / WILD_SPEED : -0.6) * dt);
   const lean = Math.max(-24, Math.min(24, speed[0] * 0.016));
   body.spin += ((lean - body.tilt) * 170 - body.spin * 11) * dt;
   body.tilt += body.spin * dt;
@@ -918,6 +943,7 @@ function move(now) {
   // Small fixed steps, so she behaves the same on slow and fast screens
   for (let left = Math.min(0.064, Math.max(0, now - body.at) / 1000); left > 0; left -= 0.004) stepBody(Math.min(left, 0.004));
   body.at = now;
+  if (body.whirl > 1.1) { body.whirl = 0; startIdle('dizzy', 'dizzy'); }
   const slow = Math.hypot(...body.speed) < 8, level = Math.abs(body.tilt) < 0.4 && Math.abs(body.spin) < 6;
   if (body.mode === 'thrown' && slow) {
     body.mode = 'rest';
@@ -1239,7 +1265,7 @@ function update() {
     : now - active > IDLE_MS ? 'sleepy'
     : FACE.POSES[mood] ? mood : 'neutral';
   if (id !== shown) { shown = id; moodAt = performance.now(); }
-  if (idle && (idle.over !== shown || typedAt > performance.now() - 1500)) stopIdle();
+  if (idle && (idle.over !== shown || (idle.id !== 'dizzy' && typedAt > performance.now() - 1500))) stopIdle();
   if (!idle) show(shown);
   // A costume is wrong when someone is having a bad time
   wear(shown === 'concerned' ? null : tryOn || pickFor(new Date(), birthday, sky()));
