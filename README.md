@@ -12,4 +12,4 @@ The mood comes from a last line such as `[mood: smirk]` in each reply, which the
 
 - Versions follow [SemVer](https://semver.org).
 - The root holds only the current version, named `farah.[version].user.js`. A new version renames the file, so each change shows as a diff.
-- Every version has a tag, such as `v0.15.0`. Versions 0.1.2 to 0.1.4 were not kept.
+- Every version has its own commit, titled with its number. Versions 0.1.2 to 0.1.4 were not kept.
