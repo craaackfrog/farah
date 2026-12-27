@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.3.0
+// @version      0.4.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,12 +18,16 @@
 (() => {
 'use strict';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
 const LONG_TASK_MS = 20 * 1000;
-const LOOK_MS = 4 * 1000; // how long the eyes stay on the last thing that moved
+const READ_MS = 4000; // how long she keeps watching the text after the last key
+const GLANCE_MS = 2500; // how long she watches the mouse before losing interest
+const GLANCE_EVERY = [25 * 1000, 50 * 1000]; // shortest and longest wait before she looks at the mouse again
+const IDLE_EVERY = [45 * 1000, 90 * 1000]; // the same for the little idle scenes
+const REST_MS = 15 * 1000; // no idle scene this soon after typing or after a new mood
 
 // Everything that depends on claude.ai's markup. If the site changes, fix it here.
 const SEL = {
@@ -103,10 +107,12 @@ const FACE = (() => {
     laugh: [[438, 624], [470, 632], [505, 638], [540, 632], [574, 624], [552, 684], [505, 708], [460, 684]],
     crooked: [[460, 660], [486, 644], [506, 650], [526, 636], [552, 640], [536, 660], [508, 672], [482, 674]],
     sideways: [[498, 650], [516, 634], [531, 641], [546, 630], [566, 642], [550, 662], [531, 665], [512, 664]],
+    blow: [[484, 650], [493, 637], [505, 632], [517, 637], [526, 650], [519, 666], [505, 672], [491, 666]],
     pressed: [[470, 650], [490, 642], [505, 648], [520, 642], [542, 650], [522, 662], [505, 664], [488, 662]]
   };
   const INNER = {
     oh: [[[494, 652], [505, 642], [517, 652], [514, 673], [505, 679], [496, 673]], INK],
+    blow: [[[497, 651], [505, 644], [513, 651], [511, 660], [505, 663], [499, 660]], INK],
     laugh: [[[460, 641], [505, 652], [552, 641], [538, 674], [505, 690], [474, 674]], IVORY]
   };
   const CHEEK_L = [[392, 560], [428, 550], [448, 572], [416, 590], [388, 580]], CHEEK_R = [[565, 560], [600, 550], [622, 576], [592, 592], [562, 580]];
@@ -143,6 +149,15 @@ const FACE = (() => {
     startled: both({ dy: -20, arch: 4, tilt: 14 }, open({ r: 12, wide: 14 }), 'oh'),
     focused: both({ dy: 12, inner: 14 }, open({ up: 11, lid: 9, r: 16 }), 'pressed'),
     sleepy: both({ dy: -6, tilt: 20 }, ['shut', { y: 498 }], 'small')
+  };
+  // Extra poses for the idle scenes. They are not moods, so a tag can't ask for them.
+  const EXTRAS = {
+    chew_a: both({ dy: -2, inner: 8 }, open({ lid: 6, look: -5 }), 'crooked'),
+    chew_b: both({ dy: 1, inner: 8 }, open({ lid: 6, look: -5 }), 'sideways'),
+    blow: both({ dy: -14, arch: 6 }, open({ look: 9, up: 9, r: 16 }), 'blow', { eyeR: open({ look: -9, up: 9, r: 16 }), ...warm }),
+    whistle: both({ dy: -14, arch: 8 }, open({ look: 11, up: -10, wide: 4, r: 16 }), 'blow'),
+    watch: both({ dy: -12, arch: 6 }, open({ r: 18, wide: 5 }), 'small'),
+    crossed: both({ dy: -12, tilt: 12 }, open({ look: 17, up: 9, r: 16, wide: 4 }), 'small', { eyeR: open({ look: -17, up: 9, r: 16, wide: 4 }) })
   };
   // Marks beside the head: strokes [points, width], dots [x, y, r]
   const zig = (p, w) => p.slice(1).map((q, i) => [[p[i], q], w]);
@@ -209,7 +224,7 @@ const FACE = (() => {
     if (!m) return { ink: '', drop: '', at: [0, 0] };
     return { at: m.at, ink: (m.lines || []).map(([p, w], i) => brush(p, w, 2 + i * 1.7 + o)).join('') + (m.dots || []).map((d) => disc(d[0], d[1], d[2], d[2] * 1.15)).join(''), drop: m.drop ? blob(m.drop) : '' };
   };
-  return { POSES, mix, blink, gaze, follow, draw, marks, span, spring, tools: { brush, blob, disc, HOOD, OPENING } };
+  return { POSES, EXTRAS, mix, blink, gaze, follow, draw, marks, span, spring, tools: { brush, blob, disc, HOOD, OPENING } };
 })();
 
 // ---------- Accessories: same cut paper and brush, drawn in the face's own coordinates ----------
@@ -405,6 +420,131 @@ const WEAR = (() => {
   return { ids: Object.keys(ITEMS), wear, fitOf };
 })();
 
+// ---------- Idles: little scenes she plays when nothing is happening ----------
+const IDLES = (() => {
+  const { brush, blob, disc } = FACE.tools, { span } = FACE;
+  const INK = '#141413', IVORY = '#FAF9F5', BLUE = '#6A9BCC', GUM = '#E3A0B7', ROSE = '#C46686', STRAW = '#EBCB8B';
+  const ease = (t) => t * t * (3 - 2 * t);
+  const ring = (cx, cy, rx, ry, n = 10) => Array.from({ length: n }, (_, i) => [cx + rx * Math.cos(i / n * 2 * Math.PI), cy + ry * Math.sin(i / n * 2 * Math.PI)]);
+  // Drawing tools for a thing at x, y with its own size and turn; o shifts the wobble between the two takes
+  const kit = (take, x, y, size = 1, turn = 0) => {
+    const c = Math.cos(turn) * size, s = Math.sin(turn) * size, o = take ? 0.7 : 0;
+    const at = (pts) => pts.map(([a, b]) => [x + a * c - b * s, y + a * s + b * c]);
+    let n = 0;
+    const line = (pts, w = 14, fill = INK) => ({ d: brush(at(pts), w * size, 1.3 + (n++) * 1.9 + o), fill });
+    const cut = (pts, fill, w = 14) => [{ d: blob(at(pts)), fill }, line([...pts, pts[0], pts[1]], w)];
+    const dot = (a, b, r, fill = INK) => { const [[px, py]] = at([[a, b]]); return { d: disc(px, py, r * size, r * size * 1.12), fill }; };
+    return { line, cut, dot };
+  };
+  // Position along [ms, x, y] stops, easing in and out of each
+  const along = (stops, ms) => {
+    let i = 0;
+    while (i < stops.length - 2 && ms > stops[i + 1][0]) i++;
+    const a = stops[i], b = stops[i + 1], t = ease(span(ms, a[0], b[0]));
+    return [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  };
+  // The eyes turn towards a point of the drawing
+  const lookAt = ([x, y]) => { const dx = x - 505, dy = y - 500, r = Math.max(300, Math.hypot(dx, dy)); return { x: dx / r, y: dy / r, w: 1 }; };
+
+  const HANDS = ['coffee', 'lantern', 'sparkler', 'fan', 'pinwheel']; // accessories held in the lower right
+  // clash: accessories that take the same spot. framed: the props belong to the square, not to her head.
+  const gum = {
+    clash: ['moustache', 'catscarf'],
+    ms: 7600,
+    looks: [[0, 'chew_a'], [420, 'chew_b'], [840, 'chew_a'], [1260, 'chew_b'], [1700, 'blow'], [4700, 'startled'], [6200, 'side_glance']],
+    draw(ms, take) {
+      if (ms < 1950) return [];
+      if (ms < 4700) {
+        const breath = ms - 1950, size = 150 * ease(span(ms, 1950, 4500)) ** 0.8 + 5 * Math.sin(breath / 170);
+        if (size < 8) return [];
+        const { line, cut } = kit(take, 507, 652 + size * 0.12, size / 100);
+        return [...cut(ring(0, 0, 100, 96), GUM, 1400 / Math.max(size, 40)), line([[-62, -18], [-48, -48], [-20, -64]], 13, IVORY)];
+      }
+      const size = 1 - ease(span(ms, 6100, 6900));
+      if (size < 0.05) return [];
+      const { cut } = kit(take, 507, 650, size * (0.75 + 0.25 * ease(span(ms, 4700, 5000))));
+      return cut([[-128, -30], [-84, -40], [-62, -92], [-24, -46], [22, -104], [44, -44], [112, -62], [92, -8], [136, 34], [74, 36], [54, 92], [14, 50], [-32, 96], [-50, 42], [-112, 56], [-86, 8]], GUM, 12);
+    }
+  };
+
+  const whistle = {
+    clash: HANDS,
+    ms: 7800,
+    looks: [[0, 'whistle']],
+    draw(ms, take) {
+      return [500, 1700, 2900, 4100, 5300].flatMap((from, i) => {
+        const t = span(ms, from, from + 2300);
+        if (t <= 0 || t >= 1) return [];
+        const x = 560 + 310 * Math.min(1, t * 1.7) + 24 * Math.sin(t * 9 + i), y = 640 - 470 * t;
+        const { line, dot } = kit(take, x, y, 1.15 * Math.min(1, t * 4, (1 - t) * 5), 0.2 * Math.sin(t * 8 + i));
+        return i % 2
+          ? [dot(-34, 34, 22), dot(40, 22, 22), line([[-16, 30], [-14, -44]], 13), line([[58, 18], [60, -56]], 13), line([[-14, -42], [60, -56]], 22)]
+          : [dot(-12, 34, 25), line([[10, 32], [12, -52]], 14), line([[12, -50], [38, -34], [42, -6]], 15)];
+      });
+    }
+  };
+
+  const FLIGHT = [[0, 1130, 130], [900, 850, 250], [1700, 760, 185], [2600, 400, 185], [3500, 170, 330], [4300, 330, 520], [5000, 508, 612], [6500, 508, 612], [7300, 680, 330], [8400, 960, -320]];
+  const butterfly = {
+    clash: ['moustache'],
+    ms: 8600,
+    looks: [[0, 'watch'], [5000, 'crossed'], [6600, 'fond']],
+    where: (ms) => { const [x, y] = along(FLIGHT, ms), air = ms > 5000 && ms < 6500 ? 0 : 1; return [x, y + air * 14 * Math.sin(ms / 130)]; },
+    eyes: (ms) => ms > 4900 && ms < 6600 ? null : lookAt(butterfly.where(ms)),
+    draw(ms, take) {
+      const [x, y] = butterfly.where(ms), landed = ms > 5000 && ms < 6500;
+      const open = 0.35 + 0.65 * Math.abs(Math.cos(ms / (landed ? 420 : 95)));
+      const { line, cut } = kit(take, x, y, landed ? 0.85 : 0.95, landed ? 0 : 0.25);
+      const wing = (s) => [
+        ...cut([[4, 4], [34, 2], [64, 22], [52, 54], [22, 46]].map(([a, b]) => [s * a * open, b]), STRAW, 10),
+        ...cut([[4, -4], [22, -52], [66, -74], [88, -40], [58, -2]].map(([a, b]) => [s * a * open, b]), BLUE, 11)
+      ];
+      return [...wing(-1), ...wing(1), line([[0, -30], [1, 8], [0, 44]], 16), line([[-2, -34], [-20, -66]], 7), line([[2, -34], [20, -66]], 7)];
+    }
+  };
+
+  const kitten = {
+    clash: [...HANDS, 'catscarf'], framed: true,
+    ms: 8200,
+    looks: [[0, 'watch'], [2000, 'fond'], [7300, 'smirk']],
+    eyes: (ms) => ms < 7300 ? lookAt([800, 800]) : null,
+    draw(ms, take) {
+      const up = ease(span(ms, 300, 1100)) - ease(span(ms, 6700, 7500));
+      if (up < 0.02) return [];
+      const { line, cut, dot } = kit(take, 782, 1050 - 262 * up, 1, 0.07 * Math.sin(ms / 420));
+      const shut = (ms > 1700 && ms < 1880) || (ms > 5000 && ms < 6300);
+      const eye = (x) => shut ? [line([[x - 17, 0], [x, 12], [x + 17, 0]], 10)] : [dot(x, 2, 15), dot(x - 4, -6, 4.5, IVORY)];
+      // One paw bats at her cheek
+      const bat = span(ms, 2600, 2900) - span(ms, 4300, 4600), wave = 16 * Math.sin(ms / 95) * bat;
+      const [px, py] = [-128 + wave, 34 - 96 * bat];
+      const paw = bat > 0.02 ? [
+        ...cut([[-92, 112], [px - 22, py + 44], [px - 34, py + 4], [px - 20, py - 26], [px + 10, py - 30], [px + 30, py - 6], [px + 24, py + 36], [-56, 108]], STRAW, 12),
+        line([[px - 12, py - 24], [px - 10, py - 4]], 8), line([[px + 8, py - 26], [px + 8, py - 6]], 8)
+      ] : [];
+      return [
+        ...cut([[-92, 170], [-88, 90], [0, 60], [88, 90], [96, 170], [0, 196]], STRAW),
+        ...cut([[-104, 4], [-106, -52], [-98, -118], [-52, -84], [0, -92], [52, -84], [98, -118], [106, -52], [104, 4], [72, 66], [0, 84], [-72, 66]], STRAW),
+        line([[-22, -78], [-20, -50]], 11), line([[0, -82], [0, -46]], 11), line([[22, -78], [20, -50]], 11),
+        ...eye(-44), ...eye(44),
+        ...cut([[-11, 24], [0, 20], [11, 24], [0, 36]], ROSE, 4),
+        line([[-22, 44], [-10, 52], [0, 38], [10, 52], [22, 44]], 8),
+        line([[-74, 24], [-126, 14]], 6), line([[-74, 38], [-124, 46]], 6), line([[74, 24], [126, 14]], 6), line([[74, 38], [124, 46]], 6),
+        ...paw
+      ];
+    }
+  };
+
+  const SCENES = { gum, whistle, butterfly, kitten };
+  // What is on screen at a moment of a scene: the pose, the props in front of her, and where the eyes go
+  const at = (id, ms, take = 0) => {
+    const s = SCENES[id];
+    return { look: s.looks.filter(([from]) => ms >= from).pop()[1], props: s.draw(ms, take).filter((p) => p.d), eyes: s.eyes ? s.eyes(ms) : null };
+  };
+  // Scenes that go with what she is wearing
+  const fitting = (worn) => Object.keys(SCENES).filter((id) => !SCENES[id].clash.includes(worn));
+  return { ids: Object.keys(SCENES), at, fitting, ms: (id) => SCENES[id].ms, framed: (id) => !!SCENES[id].framed };
+})();
+
 // ---------- Widget ----------
 const SVG = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs, parent) => {
@@ -434,12 +574,14 @@ outfit.front = svgEl('g', {}, head);
 const markGroup = svgEl('g', {}, head);
 const markInk = svgEl('path', {}, markGroup);
 const markDrop = svgEl('path', { fill: '#6A9BCC' }, markGroup);
+const props = svgEl('g', {}, head);
+props.style.transition = 'opacity 0.2s';
 host.append(svg);
 document.body.append(host);
 
 // ---------- Animation ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0 };
+const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0, cover: true };
 const worn = { from: [1, 0, 0], old: null, now: null, t: 1 }; // the accessory, and the fit it changes from
 const eyes = { x: 0, y: 0, w: 0 }; // where the eyes are now: direction, and how far they left the mood's own look
 
@@ -461,7 +603,7 @@ function dress(take) {
 
 function paint() {
   const { t, take } = anim;
-  const cover = t < 1 ? Math.max(0, 1 - Math.abs(t - 0.38) / 0.22) * 0.9 : 0; // half-blink while the gaze jumps
+  const cover = t < 1 && anim.cover ? Math.max(0, 1 - Math.abs(t - 0.38) / 0.22) * 0.9 : 0; // half-blink while the gaze jumps
   const f = FACE.draw(FACE.blink(FACE.gaze(FACE.mix(anim.from, anim.to, t), eyes), Math.max(cover, anim.shut)), take);
   for (const name in part) part[name].setAttribute('d', f[name]);
   part.cheeks.setAttribute('fill', f.cheekFill);
@@ -478,13 +620,15 @@ function paint() {
   head.setAttribute('transform', `translate(0 ${(Math.sin(Math.PI * t) * 9).toFixed(1)})`);
 }
 
-function show(id) {
-  if (!FACE.POSES[id]) id = 'neutral';
+function show(id, scene = false) {
+  const to = FACE.POSES[id] || (scene && FACE.EXTRAS[id]);
+  if (!to) return show('neutral');
   if (id === anim.toId) return;
   // Start from whatever is on screen, so a change mid-change never jumps
   anim.from = FACE.mix(anim.from, anim.to, anim.t);
   anim.fromId = anim.toId;
-  anim.to = FACE.POSES[id];
+  anim.to = to;
+  anim.cover = !scene; // scenes change pose too often to blink every time
   anim.toId = id;
   anim.t = calm.matches ? 1 : 0;
   describe();
@@ -499,18 +643,29 @@ function wear(id) {
   describe();
   if (calm.matches) paint();
 }
-const describe = () => svg.setAttribute('aria-label', `${NAME}, mood: ${anim.toId.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
+const describe = () => svg.setAttribute('aria-label', `${NAME}, mood: ${shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
-// ---------- Gaze: the eyes follow the mouse, or the caret while you type. Only positions are read, never the text. ----------
-const target = { x: 0, y: 0, field: null, at: -Infinity, moved: false };
+const between = ([min, max]) => min + Math.random() * (max - min);
+
+// ---------- Gaze: she always watches the caret while you type, and the mouse only now and then. Only positions are read, never the text. ----------
+const target = { x: 0, y: 0, field: null, moved: false, until: 0, next: 0 };
 const aim = { x: 0, y: 0 };
+let typedAt = -Infinity;
 addEventListener('pointermove', (e) => {
-  if (e.clientX === target.x && e.clientY === target.y) return; // browsers also send moves when the page shifts under a still mouse
-  Object.assign(target, { x: e.clientX, y: e.clientY, field: null, at: performance.now(), moved: true });
+  if (!e.movementX && !e.movementY) return; // a page shifting under a still mouse sends moves too
+  const now = performance.now();
+  if (now >= target.until && now >= target.next) {
+    target.field = null;
+    target.until = now + GLANCE_MS;
+    target.next = target.until + between(GLANCE_EVERY);
+  }
+  if (now < target.until && !target.field) Object.assign(target, { x: e.clientX, y: e.clientY, moved: true });
 }, { passive: true, capture: true });
 addEventListener('input', (e) => {
   const field = e.target.closest?.(SEL.composer);
-  if (field) Object.assign(target, { field, at: performance.now(), moved: true });
+  if (!field) return;
+  typedAt = performance.now();
+  Object.assign(target, { field, moved: true, until: typedAt + READ_MS });
 }, { passive: true, capture: true });
 
 function caretPoint(field) {
@@ -519,8 +674,10 @@ function caretPoint(field) {
   return r && r.height ? [r.right, r.top + r.height / 2] : [box.left, box.top + box.height / 2]; // an empty line has no caret box
 }
 // Moves the eyes one step and says whether anything changed
-function stepEyes(now, dt) {
-  if (target.moved) {
+function stepEyes(now, dt, scene) {
+  if (scene) {
+    if (scene.eyes) Object.assign(aim, { x: scene.eyes.x, y: scene.eyes.y });
+  } else if (target.moved) {
     target.moved = false;
     const [x, y] = target.field ? caretPoint(target.field) : [target.x, target.y];
     const r = host.getBoundingClientRect(), dx = x - r.left - SIZE / 2, dy = y - r.top - SIZE / 2;
@@ -528,13 +685,40 @@ function stepEyes(now, dt) {
     aim.x = dx / reach;
     aim.y = dy / reach;
   }
-  const w = now - target.at < LOOK_MS ? FACE.follow(anim.toId) : 0;
+  const w = scene ? (scene.eyes ? scene.eyes.w : 0) : now < target.until ? FACE.follow(anim.toId) : 0;
   if (Math.abs(aim.x - eyes.x) + Math.abs(aim.y - eyes.y) + Math.abs(w - eyes.w) < 0.01) return false;
   const k = 1 - Math.exp(-dt / 80);
   eyes.x += (aim.x - eyes.x) * k;
   eyes.y += (aim.y - eyes.y) * k;
   eyes.w += (w - eyes.w) * k;
   return true;
+}
+
+// ---------- Idle scenes ----------
+let idle = null; // { id, ms, over }: the scene, how far it is, and the mood it interrupts
+let nextIdle = performance.now() + between(IDLE_EVERY) / 2, moodAt = performance.now(), lastIdle = null;
+function startIdle(id) {
+  lastIdle = id;
+  idle = { id, ms: 0, over: shown };
+  (IDLES.framed(id) ? svg : head).append(props);
+  props.replaceChildren();
+  props.style.opacity = '1';
+}
+function stopIdle() {
+  idle = null;
+  props.style.opacity = '0';
+  target.moved = false;
+  nextIdle = performance.now() + between(IDLE_EVERY);
+}
+// Plain replies are where serious subjects land, so a tagged neutral keeps her still, and so does concerned
+const mayIdle = (now) => now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && !dragging && !preview && !tryOn && !working
+  && !['concerned', 'sleepy', 'offended'].includes(shown) && !(tagEl && mood === 'neutral');
+function drawProps(list) {
+  while (props.children.length < list.length) svgEl('path', {}, props);
+  [...props.children].forEach((el, i) => {
+    el.setAttribute('d', list[i] ? list[i].d : '');
+    if (list[i]) el.setAttribute('fill', list[i].fill);
+  });
 }
 
 let last = performance.now(), boil = 0, blinkAt = last + 2500;
@@ -549,11 +733,23 @@ setInterval(() => {
   if (b >= 1) blinkAt = now + 2200 + Math.random() * 3200;
   if (shut !== anim.shut) { anim.shut = shut; dirty = true; }
   if ((boil += dt) > 230) { boil = 0; anim.take = 1 - anim.take; dirty = true; }
-  if (stepEyes(now, dt)) dirty = true;
+  if (!idle && mayIdle(now)) {
+    const rest = IDLES.fitting(worn.now).filter((id) => id !== lastIdle);
+    startIdle(rest[Math.floor(Math.random() * rest.length)]);
+  }
+  let scene = null;
+  if (idle && (idle.ms += dt) >= IDLES.ms(idle.id)) { stopIdle(); update(); }
+  if (idle) {
+    scene = IDLES.at(idle.id, idle.ms, anim.take);
+    show(scene.look, true);
+    drawProps(scene.props);
+  }
+  if (stepEyes(now, dt, scene)) dirty = true;
   if (dirty) paint();
 }, 33);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
+let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', shown = 'neutral', working = false, tagEl = null, oldTag = null;
 let offset = GM_getValue('offset', null); // set by dragging, measured from the composer's top right corner
 let hidden = GM_getValue('hidden', false);
 let dragging = false;
@@ -597,6 +793,7 @@ host.addEventListener('pointerdown', (e) => {
 host.addEventListener('pointermove', (e) => {
   if (!grab || (!dragging && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 5)) return;
   dragging = true;
+  if (idle) stopIdle();
   host.style.cursor = 'grabbing';
   host.style.transform = `translate(${e.clientX - grab.dx}px, ${e.clientY - grab.dy}px)`;
 });
@@ -811,7 +1008,7 @@ function diagnostics() {
   }, null, 2);
 }
 
-let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', tagEl = null, oldTag = null;
+
 for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
   addEventListener(type, () => {
     const wasIdle = Date.now() - active > IDLE_MS;
@@ -876,14 +1073,17 @@ function update() {
   tagEl = replyTag();
   mood = tagEl ? tagEl.dataset.farahMood : 'neutral';
   // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
-  const working = streaming && (!tagEl || tagEl === oldTag);
-  show(now < poked ? 'offended'
+  working = streaming && (!tagEl || tagEl === oldTag);
+  const id = now < poked ? 'offended'
     : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
-    : mood);
+    : FACE.POSES[mood] ? mood : 'neutral';
+  if (id !== shown) { shown = id; moodAt = performance.now(); }
+  if (idle && (idle.over !== shown || typedAt > performance.now() - 1500)) stopIdle();
+  if (!idle) show(shown);
   // A costume is wrong when someone is having a bad time
-  wear(anim.toId === 'concerned' ? null : tryOn || pickFor(new Date(), birthday, sky()));
+  wear(shown === 'concerned' ? null : tryOn || pickFor(new Date(), birthday, sky()));
   rename();
   place();
 }
@@ -911,6 +1111,7 @@ GM_registerMenuCommand('Preview next accessory', () => {
 });
 GM_registerMenuCommand('Set your birthday', askBirthday);
 GM_registerMenuCommand('Set city for the weather (data by Open-Meteo.com)', askCity);
+GM_registerMenuCommand('Preview next idle', () => startIdle(IDLES.ids[(IDLES.ids.indexOf(lastIdle) + 1) % IDLES.ids.length]));
 
 paint();
 update();
