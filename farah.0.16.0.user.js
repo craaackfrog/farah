@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.15.0
+// @version      0.16.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -13,12 +13,14 @@
 // @grant        GM_xmlhttpRequest
 // @connect      api.open-meteo.com
 // @connect      geocoding-api.open-meteo.com
+// @updateURL    https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js
+// @downloadURL  https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js
 // ==/UserScript==
 
 (() => {
 'use strict';
 
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
