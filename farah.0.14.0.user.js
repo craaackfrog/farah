@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.13.0
+// @version      0.14.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.13.0';
+const VERSION = '0.14.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -923,13 +923,63 @@ setInterval(() => {
 }, 33);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
-let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', shown = 'neutral', working = false, tagEl = null, oldTag = null;
-let offset = GM_getValue('offset', null); // set by dragging, measured from the composer's top right corner
+let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', shown = 'neutral', working = false, tagEl = null;
+// Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
+const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null) };
 let hidden = GM_getValue('hidden', false);
 
 const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 150 && r.height > 0 && r.bottom > 0 && r.top < innerHeight; };
+
+// ---------- Panes: a project shows its chat and a thread side by side, each with a composer. She lives in the one you use. ----------
+const pane = { input: null, x: 0 }; // the composer she belongs to, and where it was last seen
+const middle = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+// One composer for each pane, left to right. Boxes above one another, as when a message is edited, share a pane.
+function composers() {
+  const found = [];
+  for (const el of [...document.querySelectorAll(SEL.composer)].filter(visible)) {
+    const r = el.getBoundingClientRect(), i = found.findIndex(({ r: q }) => r.left < q.right && q.left < r.right);
+    if (i < 0) found.push({ el, r });
+    else if (r.bottom > found[i].r.bottom) found[i] = { el, r };
+  }
+  return found.sort((p, q) => p.r.left - q.r.left).map(({ el }) => el);
+}
+// The biggest part of the page around a composer that holds no other pane's composer
+function areaOf(input, all = composers()) {
+  let area = input;
+  const others = all.filter((el) => el !== input);
+  while (area !== document.body && area.parentElement && !others.some((el) => area.parentElement.contains(el))) area = area.parentElement;
+  return area;
+}
+function currentComposer(all = composers()) {
+  // Lost when the site rebuilds or closes a pane: take the one nearest to where it was
+  if (!all.includes(pane.input)) {
+    const lost = watched.get(pane.input);
+    pane.input = all.reduce((best, el) => !best || Math.abs(middle(el) - pane.x) < Math.abs(middle(best) - pane.x) ? el : best, null);
+    if (lost && pane.input && !watched.has(pane.input)) watched.set(pane.input, lost);
+  }
+  if (pane.input) pane.x = middle(pane.input);
+  return pane.input;
+}
+const offsetKey = () => { const all = composers(); return all.indexOf(currentComposer(all)) > 0 ? 'offsetSide' : 'offset'; };
+function moveTo(input) {
+  if (!input || input === pane.input) return false;
+  pane.input = input;
+  pane.x = middle(input);
+  draft.length = 0;
+  draft.loud = false;
+  moodAt = performance.now();
+  return true;
+}
+// Clicking or writing anywhere in a pane calls her there
+function follow(e) {
+  if (body.mode !== 'rest' || !(e.target instanceof Element) || host.contains(e.target)) return;
+  const all = composers();
+  if (all.length > 1 && moveTo(all.find((el) => areaOf(el, all).contains(e.target)))) update();
+}
+for (const type of ['pointerdown', 'focusin', 'input']) addEventListener(type, follow, { passive: true, capture: true });
+
 function composerBox() {
-  const input = [...document.querySelectorAll(SEL.composer)].find(visible);
+  const input = currentComposer();
   if (!input) return null;
   // The editable area sits inside a rounded box that also holds the buttons
   let box = input, column = null;
@@ -947,6 +997,7 @@ function place() {
   host.style.display = found ? 'block' : 'none';
   if (!found) return hush();
   const { box, column } = found, room = (column ? column.right : innerWidth) - box.right;
+  const offset = offsets[offsetKey()];
   let x, y;
   if (offset) { x = box.right + offset.x; y = box.top + offset.y; }
   else if (room >= SIZE + 24) { x = box.right + 12; y = box.bottom - SIZE; }
@@ -956,8 +1007,11 @@ function place() {
   else wake();
 }
 function keepPlace([x, y]) {
-  const found = composerBox();
-  if (found) GM_setValue('offset', offset = { x: x - found.box.right, y: y - found.box.top });
+  // Dropped or thrown into another pane, she moves in there
+  const all = composers(), centre = x + SIZE / 2;
+  if (all.length > 1) moveTo(all.find((el) => { const r = areaOf(el, all).getBoundingClientRect(); return centre >= r.left && centre < r.right; }));
+  const found = composerBox(), key = offsetKey();
+  if (found) GM_setValue(key, offsets[key] = { x: x - found.box.right, y: y - found.box.top });
 }
 
 // ---------- Weight: she trails behind the hand, tilts as she moves, slides when thrown and bounces off the window ----------
@@ -1085,7 +1139,7 @@ addEventListener('keydown', (e) => {
   else if (e.key === 'Enter') draft.erasedAt = -Infinity;
 }, { passive: true, capture: true });
 function readDraft() {
-  const field = [...document.querySelectorAll(SEL.composer)].find(visible), now = performance.now();
+  const field = currentComposer(), now = performance.now();
   const text = field ? field.textContent.trim() : '', before = draft.length, erased = now - draft.erasedAt < 1000;
   // Counts down one key at a time too, so the longest draft since it was last empty is what matters
   draft.length = text ? Math.max(before, text.length) : 0;
@@ -1242,7 +1296,7 @@ function askBirthday() {
 const TAG = /(?:^|\n)[\s\u200b]*\[mood:\s*([a-z][a-z _-]*)\][\s\u200b]*$/i;
 const TAG_ONLY = /^[\s\u200b]*\[mood:\s*[a-z][a-z _-]*\][\s\u200b]*$/i;
 const TAG_PARTIAL = /^\s*\[(?:m|mo|moo|mood(?::[^\]\n]*)?)?$/i; // still being streamed
-const isStreaming = () => !!document.querySelector(SEL.streaming);
+const isStreaming = (area = document) => !!area.querySelector(SEL.streaming);
 const moodId = (s) => s.trim().toLowerCase().replace(/[ -]+/g, '_');
 const cutText = new WeakMap(); // block -> its text after the tag was cut out
 
@@ -1307,10 +1361,7 @@ function isBelow(a, b) {
 }
 const lowest = (list) => [...list].reduce((a, b) => !a || isBelow(b, a) ? b : a, null);
 
-function replyTag() {
-  // Look in the conversation this composer belongs to, not in a panel next to it
-  let scope = [...document.querySelectorAll(SEL.composer)].find(visible) || document.body;
-  while (scope !== document.body && !scope.querySelector('[data-farah-mood]')) scope = scope.parentElement;
+function replyTag(scope) {
   const tagged = lowest(scope.querySelectorAll('[data-farah-mood]'));
   if (!tagged) return null;
   // A tag above the last sent message belongs to a previous reply
@@ -1328,7 +1379,7 @@ function diagnostics() {
   return JSON.stringify({
     version: VERSION, project: location.pathname.includes('/project/'), streaming: isStreaming(), mood, shown: anim.toId, wearing: worn.now,
     read: [...document.querySelectorAll('[data-farah-mood]')].map((el) => el.dataset.farahMood),
-    sent: document.querySelectorAll(SEL.sent).length, composers: document.querySelectorAll(SEL.composer).length, tags: tags.slice(-4),
+    sent: document.querySelectorAll(SEL.sent).length, composers: document.querySelectorAll(SEL.composer).length, panes: composers().length, pane: composers().indexOf(currentComposer()), tags: tags.slice(-4),
     brand: [...document.querySelectorAll(SEL.homeLink), ...wordmarks()].map((el) => {
       const r = el.getBoundingClientRect();
       return { at: [r.left, r.top, r.width, r.height].map(Math.round), chain: chain(el).slice(0, 5), inside: [...el.children].map(desc) };
@@ -1393,16 +1444,30 @@ function rename() {
 }
 
 // ---------- Loop ----------
-function update() {
-  const streaming = isStreaming(), now = Date.now();
-  if (streaming && !streamStart) { oldTag = tagEl; turnAway(false); }
-  streamStart = streaming ? streamStart || now : 0;
-  readTags(streaming);
-  tagEl = replyTag();
-  mood = tagEl ? tagEl.dataset.farahMood : 'neutral';
+// What goes on in each pane, kept for all of them so that nothing is lost while she is in another one
+const watched = new WeakMap(); // composer -> { streamStart, oldTag, tagEl, lastMood, working, began }
+function watch(key, area, now) {
+  const known = watched.get(key), w = known || { streamStart: 0, oldTag: null, tagEl: null, lastMood: 'neutral' };
+  const streaming = isStreaming(area);
+  const starts = streaming && !w.streamStart;
+  w.began = starts && !!known; // a message was just sent, not a pane opened halfway
+  if (starts) w.oldTag = w.tagEl;
+  w.streamStart = streaming ? w.streamStart || now : 0;
+  w.tagEl = replyTag(area);
   // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
-  working = streaming && (!tagEl || tagEl === oldTag);
-  if (tagEl) lastMood = mood;
+  w.working = streaming && (!w.tagEl || w.tagEl === w.oldTag);
+  if (w.tagEl) w.lastMood = w.tagEl.dataset.farahMood;
+  watched.set(key, w);
+}
+function update() {
+  const now = Date.now(), all = composers(), input = currentComposer(all);
+  readTags(isStreaming());
+  for (const el of all) watch(el, areaOf(el, all), now);
+  if (!input) watch(document.body, document.body, now);
+  const seen = watched.get(input || document.body);
+  if (seen.began) turnAway(false);
+  ({ streamStart, tagEl, lastMood, working } = seen);
+  mood = tagEl ? tagEl.dataset.farahMood : 'neutral';
   const id = now < reaction.until ? reaction.id
     : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
@@ -1427,7 +1492,7 @@ setInterval(update, 1000); // layout shifts and timers that change no nodes
 
 GM_registerMenuCommand('Show or hide the face', () => { GM_setValue('hidden', hidden = !hidden); place(); });
 GM_registerMenuCommand('Turn the speech bubble on or off', () => { GM_setValue('bubbles', bubbles = !bubbles); if (!bubbles) hush(); });
-GM_registerMenuCommand('Reset position', () => { GM_setValue('offset', offset = null); place(); });
+GM_registerMenuCommand('Reset position', () => { for (const key in offsets) GM_setValue(key, offsets[key] = null); place(); });
 GM_registerMenuCommand('Copy diagnostics', () => GM_setClipboard(diagnostics()));
 GM_registerMenuCommand('Preview next mood', () => {
   const ids = Object.keys(FACE.POSES);
