@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.14.0
+// @version      0.15.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.14.0';
+const VERSION = '0.15.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -647,6 +647,31 @@ const PLAYS = (() => {
   return { idle: Object.keys(IDLE), effort: Object.keys(EFFORT), at, fitting, ms: (id) => SCENES[id].ms, framed: (id) => !!SCENES[id].framed };
 })();
 
+// ---------- Balloon: the speech bubble's shape, in the same cut paper and brush as the face ----------
+const BALLOON = (() => {
+  const { brush, blob } = FACE.tools, K = 860 / 96; // the brush works in the face's units, the balloon in px
+  const TAIL = 15;
+  const TILT = [0, 0.7]; // the two takes of the wobble
+  // w, h: the text box. tail: where along it the tail starts. below: the balloon hangs under her, so the tail points up.
+  const draw = (w, h, tail, below, take) => {
+    const flip = (pts) => below ? pts.map(([x, y]) => [x, h - y]).reverse() : pts;
+    const edge = flip([
+      [13, 1], [w * 0.34, -2], [w * 0.68, 1.5], [w - 13, -1], [w - 2, 10], [w + 1.5, h * 0.5], [w - 1, h - 11], [w - 14, h],
+      ...(w - tail > 34 ? [[(w + tail) / 2 + 4, h + 1.5]] : []), [tail + 13, h], [tail + 8, h + 6], [tail - 1, h + TAIL], [tail - 5, h + 6], [tail - 9, h + 0.5],
+      ...(tail > 34 ? [[tail / 2 + 2, h - 1]] : []), [14, h + 1], [2, h - 9], [-1.5, h * 0.48], [1, 11]
+    ]);
+    // The paper is a little bigger than the line and sits a little off it, like the hijab and its outline
+    const paper = (dx, dy, grow) => blob(edge.map(([x, y]) => [((x - w / 2) * (1 + grow / w) + w / 2 + dx) * K, ((y - h / 2) * (1 + grow / h) + h / 2 + dy) * K]));
+    const line = edge.map(([x, y]) => [x * K, y * K]);
+    return [
+      { d: paper(4, 5, 7), fill: '#D97757' },
+      { d: paper(-1, 1, 9), fill: '#FAF9F5' },
+      { d: brush([...line, line[0], line[1]], 19, 1.7 + TILT[take]), fill: '#141413' }
+    ];
+  };
+  return { draw, TAIL, K };
+})();
+
 // ---------- Widget ----------
 const SVG = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs, parent) => {
@@ -682,42 +707,75 @@ host.append(svg);
 document.body.append(host);
 
 // ---------- Speech bubble: a short line, rarely ----------
+// What she says is in Brazilian Portuguese, on purpose. The rest of the script stays in English.
 const LINES = {
-  idle: ['Take your time. I live here.', 'I had a thought. It left.', 'This cursor and I are friends now.', 'Blink twice if you need a break.', 'I am not bored. You are bored.'],
-  late: ['It is late. Just saying.', 'Bed exists, you know.', 'One more prompt, then sleep.'],
-  effort: ['Almost. Probably.', 'This one is a chewy one.', 'Do not rush the brows.'],
-  dizzy: ['Which one of you did that?', 'Again. No. Maybe.'],
-  petted: ['Fine. Five more minutes.', 'I will allow it.'],
-  erased: ['I saw that.', 'It was good, too.'],
-  shouting: ['I can hear you.', 'Inside voice.'],
-  away: ['Hmph.', 'I am facing the wall now.']
+  idle: ['Sem pressa. Eu moro aqui.', 'Pensei numa coisa. Já esqueci.', 'Eu e esse cursor já somos amigos.', 'Pisca duas vezes se precisar de uma pausa.', 'Eu não tô entediada. Tu que tá.'],
+  late: ['Tá tarde. Só comentando.', 'Cama existe, sabia?', 'Mais uma mensagem e dormir, hein.'],
+  effort: ['Quase. Eu acho.', 'Essa é de mastigar.', 'Não apressa a sobrancelha.'],
+  dizzy: ['Qual dos dois de ti fez isso?', 'De novo! Não. Talvez.'],
+  petted: ['Tá, só mais cinco minutinhos.', 'Eu permito.'],
+  erased: ['Eu vi, viu?', 'E tava bom, ainda.'],
+  shouting: ['Eu tô ouvindo, calma.', 'Que susto, criatura.'],
+  away: ['Hunf.', 'Tô de mal.']
 };
 const SPEAK_EVERY = 20 * 60 * 1000; // at least this long between lines, shared by every tab
 const SPEAK_CHANCE = 0.4;
 const SPEAK_MS = 5000;
 let bubbles = GM_getValue('bubbles', true), lastLine = '', hushTimer = 0;
-const bubble = document.createElement('div');
+const bubble = document.createElement('div'), balloon = document.createElement('div'), words = document.createElement('span');
 bubble.id = 'farah-bubble';
+bubble.lang = 'pt-BR';
 bubble.setAttribute('aria-hidden', 'true');
-Object.assign(bubble.style, {
-  position: 'fixed', left: '0', top: '0', zIndex: '41', maxWidth: '190px', padding: '8px 12px', boxSizing: 'border-box', pointerEvents: 'none', opacity: '0', transition: 'opacity 0.25s',
-  background: '#FAF9F5', color: '#141413', border: '2px solid #141413', borderRadius: '14px', font: '500 13px/1.35 system-ui, sans-serif'
-});
+Object.assign(bubble.style, { position: 'fixed', left: '0', top: '0', zIndex: '41', width: 'max-content', maxWidth: '216px', pointerEvents: 'none', opacity: '0', transition: 'opacity 0.18s' });
+Object.assign(balloon.style, { position: 'relative', padding: '10px 17px 11px' });
+Object.assign(words.style, { position: 'relative', display: 'block', color: '#141413', fontSize: '16px', fontWeight: '500', lineHeight: '1.25', textAlign: 'center', textWrap: 'balance' });
+const paperSvg = svgEl('svg', {}, balloon), sheets = [0, 1, 2].map(() => svgEl('path', {}, paperSvg));
+Object.assign(paperSvg.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', overflow: 'visible' });
+balloon.append(words);
+bubble.append(balloon);
 document.body.append(bubble);
-// Above her, or below when there is no room, and always inside the window
+let speaking = false, drawn = '';
+// The page's own serif, under whatever name the site registers it
+function serif() {
+  const own = [...document.fonts].map((f) => f.family.replace(/["']/g, '')).find((name) => /anthropic[\s_-]*serif/i.test(name) && !/fallback/i.test(name));
+  return `${own ? `"${own}", ` : ''}"Anthropic Serif", Georgia, "Times New Roman", serif`;
+}
+// Above her, or below when there is no room, and always inside the window. The tail keeps pointing at her.
 function placeBubble() {
-  if (bubble.style.opacity === '0') return;
-  const [x, y] = body.pos, w = bubble.offsetWidth, h = bubble.offsetHeight, over = y - h - 8;
-  bubble.style.transform = `translate(${Math.round(Math.min(Math.max(4, x + SIZE / 2 - w / 2), innerWidth - w - 4))}px, ${Math.round(over >= 4 ? over : y + SIZE + 8)}px)`;
+  if (!speaking) return;
+  const [x, y] = body.pos, w = bubble.offsetWidth, h = bubble.offsetHeight, room = BALLOON.TAIL + 6, below = y - h - room < 6;
+  const left = Math.min(Math.max(8, x + SIZE / 2 - w / 2), innerWidth - w - 10), tail = Math.round(Math.min(Math.max(24, x + SIZE / 2 - left), w - 24));
+  bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(below ? y + SIZE + room : y - h - room)}px)`;
+  const key = [w, h, tail, below, anim.take].join();
+  if (key === drawn) return;
+  drawn = key;
+  balloon.style.transformOrigin = `${tail}px ${below ? -BALLOON.TAIL : h + BALLOON.TAIL}px`;
+  paperSvg.setAttribute('viewBox', `0 0 ${w * BALLOON.K} ${h * BALLOON.K}`);
+  BALLOON.draw(w, h, tail, below, anim.take).forEach((p, i) => { sheets[i].setAttribute('d', p.d); sheets[i].setAttribute('fill', p.fill); });
+}
+// A wrapped line leaves the box as wide as it may get, so shrink it to the words
+function fitWords() {
+  balloon.getAnimations().forEach((a) => a.finish()); // measured at full size
+  bubble.style.width = 'max-content';
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  bubble.style.width = Math.ceil(range.getBoundingClientRect().width) + 36 + 'px';
+  placeBubble();
 }
 function hush() {
   clearTimeout(hushTimer);
+  speaking = false;
   bubble.style.opacity = '0';
 }
 function say(line) {
-  bubble.textContent = lastLine = line;
+  words.textContent = lastLine = line;
+  words.style.fontFamily = serif();
+  speaking = true;
   bubble.style.opacity = '1';
-  placeBubble();
+  fitWords();
+  const font = `500 16px ${words.style.fontFamily}`;
+  if (!document.fonts.check(font)) document.fonts.load(font).then(fitWords, () => {}); // the font may arrive after the words
+  if (!calm.matches) balloon.animate([{ transform: 'scale(0.4) rotate(-5deg)' }, { transform: 'scale(1.06) rotate(1.5deg)', offset: 0.6 }, { transform: 'none' }], { duration: 320, easing: 'ease-out' }); // pops out of the tail
   clearTimeout(hushTimer);
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
@@ -773,6 +831,7 @@ function paint() {
   // The face turns a little inside the hijab, which reads better than pupils alone at this size
   features.setAttribute('transform', `translate(${(eyes.x * eyes.w * 13).toFixed(1)} ${(eyes.y * eyes.w * 9).toFixed(1)})`);
   const aside = dress(take);
+  placeBubble();
   const leaving = t < 0.3, mark = FACE.marks(leaving ? anim.fromId : anim.toId, take), [x, y] = mark.at;
   const pop = leaving ? 1 - t / 0.3 : Math.max(0, FACE.spring(FACE.span(t, 0.5, 1)));
   markInk.setAttribute('d', mark.ink);
