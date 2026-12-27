@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.4.0
+// @version      0.5.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -680,7 +680,7 @@ function stepEyes(now, dt, scene) {
   } else if (target.moved) {
     target.moved = false;
     const [x, y] = target.field ? caretPoint(target.field) : [target.x, target.y];
-    const r = host.getBoundingClientRect(), dx = x - r.left - SIZE / 2, dy = y - r.top - SIZE / 2;
+    const dx = x - body.pos[0] - SIZE / 2, dy = y - body.pos[1] - SIZE / 2;
     const reach = Math.max(SIZE * 1.5, Math.hypot(dx, dy));
     aim.x = dx / reach;
     aim.y = dy / reach;
@@ -711,7 +711,7 @@ function stopIdle() {
   nextIdle = performance.now() + between(IDLE_EVERY);
 }
 // Plain replies are where serious subjects land, so a tagged neutral keeps her still, and so does concerned
-const mayIdle = (now) => now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && !dragging && !preview && !tryOn && !working
+const mayIdle = (now) => now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !preview && !tryOn && !working
   && !['concerned', 'sleepy', 'offended'].includes(shown) && !(tagEl && mood === 'neutral');
 function drawProps(list) {
   while (props.children.length < list.length) svgEl('path', {}, props);
@@ -752,7 +752,6 @@ setInterval(() => {
 let active = Date.now(), streamStart = 0, preview = null, tryOn = null, mood = 'neutral', shown = 'neutral', working = false, tagEl = null, oldTag = null;
 let offset = GM_getValue('offset', null); // set by dragging, measured from the composer's top right corner
 let hidden = GM_getValue('hidden', false);
-let dragging = false;
 
 const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 150 && r.height > 0 && r.bottom > 0 && r.top < innerHeight; };
 function composerBox() {
@@ -767,9 +766,10 @@ function composerBox() {
   }
   return { box: box.getBoundingClientRect(), column };
 }
+const edge = (v, size) => Math.min(Math.max(4, v), size - SIZE - 4); // keeps her inside the window
 function place() {
-  if (dragging) return;
-  const found = hidden ? null : composerBox();
+  if (body.mode !== 'rest') return;
+  const found = hidden ? null : composerBox(), appearing = host.style.display === 'none';
   host.style.display = found ? 'block' : 'none';
   if (!found) return;
   const { box, column } = found, room = (column ? column.right : innerWidth) - box.right;
@@ -777,37 +777,115 @@ function place() {
   if (offset) { x = box.right + offset.x; y = box.top + offset.y; }
   else if (room >= SIZE + 24) { x = box.right + 12; y = box.bottom - SIZE; }
   else { x = box.right - SIZE - 8; y = box.top - SIZE - 8; }
-  x = Math.min(Math.max(4, x), innerWidth - SIZE - 4);
-  y = Math.min(Math.max(4, y), innerHeight - SIZE - 4);
-  host.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  body.goal = [Math.round(edge(x, innerWidth)), Math.round(edge(y, innerHeight))];
+  if (appearing) settle();
+  else wake();
+}
+function keepPlace([x, y]) {
+  const found = composerBox();
+  if (found) GM_setValue('offset', offset = { x: x - found.box.right, y: y - found.box.top });
+}
+
+// ---------- Weight: she trails behind the hand, tilts as she moves, slides when thrown and bounces off the window ----------
+const PULL = 300, DRAG = 21; // spring towards the goal; less drag overshoots more
+const SLIDE = 2.6; // how fast a throw loses speed
+const BOUNCE = 0.55; // share of the speed kept after hitting an edge
+const TOP_SPEED = 3800; // px per second
+const THROW_SPEED = 220; // slower than this is putting her down, not throwing her
+// mode: rest (goal is her place), held (goal follows the hand) or thrown (no goal)
+const body = { mode: 'rest', pos: [0, 0], speed: [0, 0], goal: [0, 0], tilt: 0, spin: 0, squash: [0, 0], frame: 0, at: 0 };
+
+function drawBody() {
+  const [x, y] = body.pos, [sx, sy] = body.squash;
+  const still = !body.frame;
+  host.style.transform = `translate(${still ? Math.round(x) : x.toFixed(2)}px, ${still ? Math.round(y) : y.toFixed(2)}px)`
+    + (still ? '' : ` rotate(${body.tilt.toFixed(2)}deg) scale(${(1 - sx + sy * 0.6).toFixed(3)}, ${(1 - sy + sx * 0.6).toFixed(3)})`);
+}
+// Put her exactly on the goal, with no motion left
+function settle() {
+  cancelAnimationFrame(body.frame);
+  Object.assign(body, { mode: body.mode === 'held' ? 'held' : 'rest', pos: [...body.goal], speed: [0, 0], tilt: 0, spin: 0, squash: [0, 0], frame: 0 });
+  drawBody();
+}
+function wake() {
+  if (calm.matches) return settle();
+  if (body.frame || (body.pos[0] === body.goal[0] && body.pos[1] === body.goal[1])) return;
+  body.at = performance.now();
+  body.frame = requestAnimationFrame(move);
+}
+function stepBody(dt) {
+  const { pos, speed, goal, squash } = body, walls = [innerWidth, innerHeight];
+  for (const i of [0, 1]) {
+    if (body.mode === 'thrown') speed[i] *= Math.exp(-SLIDE * dt);
+    else speed[i] += ((goal[i] - pos[i]) * PULL - speed[i] * DRAG) * dt;
+    pos[i] += speed[i] * dt;
+    squash[i] *= Math.exp(-11 * dt);
+    const inside = edge(pos[i], walls[i]);
+    if (body.mode === 'thrown' && inside !== pos[i]) {
+      if ((pos[i] - inside) * speed[i] > 0) {
+        squash[i] = Math.max(squash[i], Math.min(0.28, Math.abs(speed[i]) / 5000));
+        body.spin += (i ? speed[0] : -speed[1]) * 0.12;
+        speed[i] *= -BOUNCE;
+      }
+      pos[i] = inside;
+    }
+  }
+  const lean = Math.max(-24, Math.min(24, speed[0] * 0.016));
+  body.spin += ((lean - body.tilt) * 170 - body.spin * 11) * dt;
+  body.tilt += body.spin * dt;
+}
+function move(now) {
+  // Small fixed steps, so she behaves the same on slow and fast screens
+  for (let left = Math.min(0.064, Math.max(0, now - body.at) / 1000); left > 0; left -= 0.004) stepBody(Math.min(left, 0.004));
+  body.at = now;
+  const slow = Math.hypot(...body.speed) < 8, level = Math.abs(body.tilt) < 0.4 && Math.abs(body.spin) < 6;
+  if (body.mode === 'thrown' && slow) {
+    body.mode = 'rest';
+    keepPlace(body.goal = body.pos.map(Math.round));
+  }
+  if (slow && level && Math.max(...body.squash) < 0.01 && Math.hypot(body.goal[0] - body.pos[0], body.goal[1] - body.pos[1]) < 0.5) return settle();
+  body.frame = requestAnimationFrame(move);
+  drawBody();
 }
 
 let grab = null, poked = 0;
+function take() {
+  body.mode = 'held';
+  if (idle) stopIdle();
+  host.style.cursor = 'grabbing';
+}
 host.addEventListener('pointerdown', (e) => {
   if (e.button) return;
-  const r = host.getBoundingClientRect();
-  grab = { dx: e.clientX - r.left, dy: e.clientY - r.top, x: e.clientX, y: e.clientY };
+  const [x, y] = body.pos;
+  grab = { dx: e.clientX - x, dy: e.clientY - y, x: e.clientX, y: e.clientY };
+  if (body.mode === 'thrown') { body.goal = [x, y]; take(); } // caught in the air
   host.setPointerCapture(e.pointerId);
   e.preventDefault(); // keep the caret in the composer
 });
 host.addEventListener('pointermove', (e) => {
-  if (!grab || (!dragging && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 5)) return;
-  dragging = true;
-  if (idle) stopIdle();
-  host.style.cursor = 'grabbing';
-  host.style.transform = `translate(${e.clientX - grab.dx}px, ${e.clientY - grab.dy}px)`;
+  if (!grab || (body.mode !== 'held' && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 5)) return;
+  if (body.mode !== 'held') take();
+  body.goal = [e.clientX - grab.dx, e.clientY - grab.dy];
+  wake();
 });
 const drop = (e) => {
   if (!grab) return;
-  if (dragging) {
-    const found = composerBox(), r = host.getBoundingClientRect();
-    if (found) GM_setValue('offset', offset = { x: r.left - found.box.right, y: r.top - found.box.top });
+  if (body.mode === 'held') {
+    const speed = Math.hypot(...body.speed);
+    if (speed > THROW_SPEED) {
+      body.mode = 'thrown';
+      body.speed = body.speed.map((v) => v * Math.min(1, TOP_SPEED / speed));
+    } else {
+      body.mode = 'rest';
+      body.goal = [edge(body.goal[0], innerWidth), edge(body.goal[1], innerHeight)].map(Math.round);
+      keepPlace(body.goal);
+      wake();
+    }
   } else if (e.type === 'pointerup') {
     poked = Date.now() + 1500;
     setTimeout(update, 1550);
   }
   grab = null;
-  dragging = false;
   host.style.cursor = 'grab';
   update();
 };
