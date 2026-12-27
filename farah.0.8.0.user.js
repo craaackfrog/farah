@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.7.0
+// @version      0.8.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -18,7 +18,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const NAME = 'Farah';
 const SIZE = 96;
 const IDLE_MS = 4 * 60 * 1000;
@@ -235,7 +235,15 @@ const FACE = (() => {
     if (!m) return { ink: '', drop: '', at: [0, 0] };
     return { at: m.at, ink: (m.lines || []).map(([p, w], i) => brush(p, w, 2 + i * 1.7 + o)).join('') + (m.dots || []).map((d) => disc(d[0], d[1], d[2], d[2] * 1.15)).join(''), drop: m.drop ? blob(m.drop) : '' };
   };
-  return { POSES, EXTRAS, mix, blink, gaze, follow, draw, marks, span, spring, tools: { brush, blob, disc, HOOD, OPENING } };
+  // Seen from behind: only cloth, with the folds of the drape
+  const back = (take) => {
+    const o = take ? 0.7 : 0;
+    return {
+      cloth: blob([...HOOD, [650, 850], [505, 838], [360, 850]]),
+      lines: brush(HOOD, 30, 2.9 + o) + brush([[512, 250], [496, 420], [452, 600], [420, 790]], 15, 1.2 + o) + brush([[572, 280], [600, 450], [604, 620], [636, 800]], 13, 3.1 + o) + brush([[420, 330], [384, 480], [368, 640]], 11, 4.4 + o)
+    };
+  };
+  return { back, POSES, EXTRAS, mix, blink, gaze, follow, draw, marks, span, spring, tools: { brush, blob, disc, HOOD, OPENING } };
 })();
 
 // ---------- Accessories: same cut paper and brush, drawn in the face's own coordinates ----------
@@ -657,10 +665,10 @@ const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, 
 const stage = svgEl('g', {}, svg), head = svgEl('g', {}, stage); // the stage makes room for hats
 const outfit = { back: svgEl('g', {}, head) };
 const part = {};
-const features = svgEl('g', {});
+const features = svgEl('g', {}), cloth = svgEl('path', {}); // cloth covers the face opening when her back is turned
 for (const [name, fill] of [['paper', '#FAF9F5'], ['hijab'], ['cheeks'], ['nose'], ['eyes'], ['brows'], ['lips', '#B8606A'], ['inner']]) {
   part[name] = svgEl('path', fill ? { fill } : {}, name === 'paper' || name === 'hijab' ? head : features);
-  if (name === 'paper') outfit.mid = svgEl('g', {}, head);
+  if (name === 'paper') { outfit.mid = svgEl('g', {}, head); head.append(cloth); }
 }
 outfit.skin = svgEl('g', {}, features);
 head.append(features);
@@ -681,6 +689,8 @@ const eyes = { x: 0, y: 0, w: 0 }; // where the eyes are now: direction, and how
 
 const fitNow = () => { const to = WEAR.wear(worn.now, 0).fit, e = worn.t * worn.t * (3 - 2 * worn.t); return worn.from.map((v, i) => v + (to[i] - v) * e); };
 // The old accessory shrinks away, then the new one pops in
+const turn = { away: false, t: 0 }; // t: 0 facing you, 1 back turned
+const FACE_ONLY = ['sunglasses', 'eid']; // accessories with a front layer that can't be seen from behind
 function dress(take) {
   const leaving = worn.t < 0.35, { layers, pin: [x, y], mark } = WEAR.wear(leaving ? worn.old : worn.now, take);
   const pop = worn.t >= 1 ? 1 : leaving ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
@@ -691,7 +701,17 @@ function dress(take) {
     list.forEach((p, i) => { g.children[i].setAttribute('d', p.d); g.children[i].setAttribute('fill', p.fill); });
     g.setAttribute('transform', `translate(${x} ${y}) scale(${pop < 0.08 ? 0 : pop.toFixed(3)}) translate(${-x} ${-y})`);
   }
-  stage.setAttribute('transform', WEAR.fitOf(fitNow()));
+  const behind = turn.t > 0.5, side = Math.max(0.04, Math.abs(Math.cos(Math.PI * turn.t * turn.t * (3 - 2 * turn.t))));
+  stage.setAttribute('transform', `${WEAR.fitOf(fitNow())} translate(505 0) scale(${side.toFixed(3)} 1) translate(-505 0)`);
+  for (const g of [features, markGroup, props, outfit.mid]) g.style.display = behind ? 'none' : '';
+  outfit.front.style.display = behind && FACE_ONLY.includes(worn.now) ? 'none' : '';
+  cloth.style.display = behind ? '' : 'none';
+  if (behind) {
+    const { cloth: d, lines } = FACE.back(take);
+    cloth.setAttribute('d', d);
+    cloth.setAttribute('fill', worn.now === 'eid' ? '#788C5D' : '#FAF9F5');
+    part.hijab.setAttribute('d', lines);
+  }
   return mark;
 }
 
@@ -737,7 +757,7 @@ function wear(id) {
   describe();
   if (calm.matches) paint();
 }
-const describe = () => svg.setAttribute('aria-label', `${NAME}, mood: ${shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
+const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'back turned' : 'mood: ' + shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
 const between = ([min, max]) => min + Math.random() * (max - min);
 
@@ -808,10 +828,10 @@ function stopIdle() {
   nextEffort = performance.now() + between(EFFORT_EVERY);
 }
 // Plain replies are where serious subjects land, so a tagged neutral keeps her still, and so does concerned
-const mayIdle = (now) => now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !preview && !tryOn && !working
+const mayIdle = (now) => !turn.away && now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !preview && !tryOn && !working
   && !['concerned', 'sleepy', 'offended'].includes(shown) && !(tagEl && mood === 'neutral');
 // She only looks focused once a thought is long. If the talk was heavy, she just works.
-const mayStrain = (now) => shown === 'focused' && working && now > nextEffort && now - moodAt > 1500 && now - typedAt > READ_MS && now > target.until
+const mayStrain = (now) => !turn.away && shown === 'focused' && working && now > nextEffort && now - moodAt > 1500 && now - typedAt > READ_MS && now > target.until
   && body.mode === 'rest' && !preview && !tryOn && lastMood !== 'concerned';
 function playNext(kind) {
   const rest = PLAYS.fitting(PLAYS[kind], worn.now).filter((id) => id !== played[kind]);
@@ -833,6 +853,8 @@ setInterval(() => {
   let dirty = false;
   if (anim.t < 1) { anim.t = Math.min(1, anim.t + dt / 560); blinkAt = Math.max(blinkAt, now + 900); dirty = true; }
   if (worn.t < 1) { worn.t = Math.min(1, worn.t + dt / 520); dirty = true; }
+  const facing = turn.away ? 1 : 0;
+  if (turn.t !== facing) { turn.t = facing ? Math.min(1, turn.t + dt / 520) : Math.max(0, turn.t - dt / 520); dirty = true; }
   const b = (now - blinkAt) / 190, shut = b > 0 && b < 1 ? Math.sin(Math.PI * b) : 0;
   if (b >= 1) blinkAt = now + 2200 + Math.random() * 3200;
   if (shut !== anim.shut) { anim.shut = shut; dirty = true; }
@@ -943,7 +965,7 @@ function move(now) {
   // Small fixed steps, so she behaves the same on slow and fast screens
   for (let left = Math.min(0.064, Math.max(0, now - body.at) / 1000); left > 0; left -= 0.004) stepBody(Math.min(left, 0.004));
   body.at = now;
-  if (body.whirl > 1.1) { body.whirl = 0; startIdle('dizzy', 'dizzy'); }
+  if (body.whirl > 1.1) { body.whirl = 0; if (!turn.away) startIdle('dizzy', 'dizzy'); }
   const slow = Math.hypot(...body.speed) < 8, level = Math.abs(body.tilt) < 0.4 && Math.abs(body.spin) < 6;
   if (body.mode === 'thrown' && slow) {
     body.mode = 'rest';
@@ -954,7 +976,39 @@ function move(now) {
   drawBody();
 }
 
-let grab = null, poked = 0;
+// A look that wins over the mood for a moment
+let reaction = { id: null, until: 0 };
+function react(id, ms) {
+  reaction = { id, until: Date.now() + ms };
+  setTimeout(update, ms + 50);
+  update();
+}
+// Every poke in a row annoys her more. After the last step she turns her back until you send a message.
+const POKES = [['offended', 1500], ['skeptical', 2000], ['eye_roll', 2300], ['stubborn', 2600]];
+const POKE_MS = 5000; // a longer pause starts over
+let pokes = 0, pokedAt = 0;
+function turnAway(away) {
+  if (turn.away === away) return;
+  turn.away = away;
+  pokes = 0;
+  if (idle) stopIdle();
+  if (calm.matches) { turn.t = away ? 1 : 0; paint(); }
+  describe();
+}
+function poke() {
+  if (turn.away || lastMood === 'concerned') return;
+  const now = Date.now();
+  pokes = now - pokedAt < POKE_MS ? pokes + 1 : 1;
+  pokedAt = now;
+  if (pokes > POKES.length) { reaction.until = 0; turnAway(true); }
+  else react(...POKES[pokes - 1]);
+}
+// Sending a message is the apology. The key also covers a message sent while a reply is still coming.
+addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.closest?.(SEL.composer)?.textContent.trim()) turnAway(false);
+}, { passive: true, capture: true });
+
+let grab = null;
 function take() {
   body.mode = 'held';
   if (idle) stopIdle();
@@ -988,8 +1042,7 @@ const drop = (e) => {
       wake();
     }
   } else if (e.type === 'pointerup') {
-    poked = Date.now() + 1500;
-    setTimeout(update, 1550);
+    poke();
   }
   grab = null;
   host.style.cursor = 'grab';
@@ -1251,7 +1304,7 @@ function rename() {
 // ---------- Loop ----------
 function update() {
   const streaming = isStreaming(), now = Date.now();
-  if (streaming && !streamStart) oldTag = tagEl;
+  if (streaming && !streamStart) { oldTag = tagEl; turnAway(false); }
   streamStart = streaming ? streamStart || now : 0;
   readTags(streaming);
   tagEl = replyTag();
@@ -1259,7 +1312,7 @@ function update() {
   // In Projects a reply is posted whole while Claude is still working, so its tag counts before the work ends
   working = streaming && (!tagEl || tagEl === oldTag);
   if (tagEl) lastMood = mood;
-  const id = now < poked ? 'offended'
+  const id = now < reaction.until ? reaction.id
     : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
