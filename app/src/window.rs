@@ -125,6 +125,7 @@ struct App {
     screens: String,
     shown: bool,
     bend: [f64; 3],
+    pos: [f64; 2],
     start: Instant,
     looked: Instant,
 }
@@ -177,6 +178,7 @@ pub fn run() {
             screens: String::new(),
             shown: false,
             bend: [0.0, 1.0, 1.0],
+            pos: [0.0; 2],
             start: now,
             looked: now,
         };
@@ -262,15 +264,41 @@ impl App {
             self.find_page();
         }
         if kind == "mood" {
-            self.puppet.call("hear", (body,));
-        } else if let Some(page) = self.page {
+            return self.puppet.call("hear", (body,));
+        }
+        if kind == "in" {
+            let coming = { let state = self.link.state.lock().unwrap(); state.out && state.follows };
+            if coming && news["follow"] == true {
+                let from = self.page.map(|page| {
+                    let [x, y] = self.in_page(page, self.pos);
+                    serde_json::json!({ "from": true, "x": x, "y": y }).to_string()
+                });
+                self.go_home(from);
+            }
+            return;
+        }
+        if kind == "follow" {
+            self.find_page();
+            self.puppet.call("forget", ());
+        }
+        if let Some(page) = self.page {
             // Her corner is measured from the page, in its pixels. Keep her middle where it was, as her size may differ.
             let k = page.dpr / self.scale;
             let at = |origin: f64, v: &serde_json::Value| origin / self.scale + (number(v) + SIZE / 2.0) * k - SIZE / 2.0;
-            self.puppet.call("arrive", (at(page.x, &news["x"]), at(page.y, &news["y"]), number(&news["vx"]) * k, number(&news["vy"]) * k));
+            let (x, y) = (at(page.x, &news["x"]), at(page.y, &news["y"]));
+            if kind == "follow" {
+                return self.puppet.call("hop", (x, y));
+            }
+            self.puppet.call("arrive", (x, y, number(&news["vx"]) * k, number(&news["vy"]) * k));
         } else {
             self.puppet.call("setOut", (true,));
         }
+    }
+
+    /// Her corner in the page's own pixels, when it is at `pos` on the desktop.
+    fn in_page(&self, page: Page, [x, y]: [f64; 2]) -> [f64; 2] {
+        let at = |v: f64, origin: f64| ((v + SIZE / 2.0) * self.scale - origin) / page.dpr - SIZE / 2.0;
+        [at(x, page.x), at(y, page.y)]
     }
 
     fn find_page(&mut self) {
@@ -321,6 +349,7 @@ impl App {
         }
         let redraw = self.puppet.redraw() || step.bend != self.bend || !self.shown;
         self.bend = step.bend;
+        self.pos = step.pos;
         let corner = step.pos.map(|v| ((v + (SIZE - ROOM) / 2.0) * self.scale).round() as i32);
         if redraw {
             let picture = self.puppet.render(self.scale, step.bend, ROOM);
@@ -363,13 +392,14 @@ impl App {
         self.find_page();
         let (Some(home), Some(page)) = (&self.home, self.page) else { return };
         let middle = [(x + SIZE / 2.0) * self.scale, (y + SIZE / 2.0) * self.scale];
-        let inside = [(middle[0] - page.x) / page.dpr, (middle[1] - page.y) / page.dpr];
+        let corner = self.in_page(page, [x, y]);
+        let inside = corner.map(|v| v + SIZE / 2.0);
         let hit = inside[0] >= 0.0 && inside[0] < home.width && inside[1] >= 0.0 && inside[1] < home.height;
         if !hit || self.link.state.lock().unwrap().listeners == 0 || window_under(self.window, middle) != home.window {
             return;
         }
         let k = self.scale / page.dpr;
-        let entry = serde_json::json!({ "x": inside[0] - SIZE / 2.0, "y": inside[1] - SIZE / 2.0, "vx": vx * k, "vy": vy * k });
+        let entry = serde_json::json!({ "x": corner[0], "y": corner[1], "vx": vx * k, "vy": vy * k });
         self.go_home(Some(entry.to_string()));
     }
 

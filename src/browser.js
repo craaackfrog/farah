@@ -565,7 +565,10 @@ function update() {
   place();
 }
 let queued = false;
+let ranAt = 0;
 new MutationObserver(() => {
+  // Timers of a hidden tab can come a minute late, and the reply's mood should not
+  if (document.hidden && Date.now() - ranAt > 500) { ranAt = Date.now(); update(); }
   if (queued) return;
   queued = true;
   setTimeout(() => { queued = false; readDraft(); update(); }, 120);
