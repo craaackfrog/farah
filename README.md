@@ -27,6 +27,16 @@ She also comes along by herself when you go to another tab or window, and goes b
 
 The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret, the size of the page and whether a reply is ready, never the conversation. The code is kept in `.farah` in your user folder.
 
+## The watch face
+
+`farah-watch.[version].apk` is a Wear OS face for the Galaxy Watch8, on true black. Her mood follows the hour, and rain, a low battery, a racing heart, the step goal and New Year change it too. Tapping her startles her. Always-on mode shows only her sleeping outline. Hold the face and open its settings to change the digits between the watch's own font and the brush, and to change what the two corners show.
+
+It has its own version, at the top of `watch/build.mjs`, and no code inside, only images and a Watch Face Format file. To build it:
+
+    FRAMEWORK=/usr/share/android-framework-res/framework-res.apk KEYSTORE=key.jks node watch/build.mjs out
+
+That needs Playwright and the Ubuntu packages `aapt`, `zipalign`, `apksigner` and `android-framework-res`. Updates only install over a build signed with the same key, which is not in this repository. `out/previews` then shows every mood, read back from the finished file.
+
 ## Source
 
 - `src/face.js` is the drawing and `src/puppet.js` is how she moves. The script and the app share both.
