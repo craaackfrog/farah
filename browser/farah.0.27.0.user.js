@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.26.1
+// @version      0.27.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -21,7 +21,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.26.1';
+const VERSION = '0.27.0';
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 

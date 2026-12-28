@@ -88,14 +88,14 @@ pub fn swap_back(program: &Path) {
 }
 
 #[cfg(windows)]
-pub use watch::watch;
+pub use watch::{Search, Updates};
 
 #[cfg(windows)]
 mod watch {
     use super::*;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Networking::WinHttp::*;
 
@@ -104,33 +104,76 @@ mod watch {
     const AGAIN: Duration = Duration::from_secs(60 * 60); // after a failure, such as no network
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    /// Looks for updates from now on. The version appears in the answer once it is ready to take over.
-    pub fn watch(program: PathBuf) -> Arc<Mutex<Option<String>>> {
-        let ready = Arc::new(Mutex::new(None));
-        // The copy inside the Claude app's extension belongs to that app
-        if program.ancestors().nth(2).is_some_and(|folder| folder.join("manifest.json").exists()) {
-            return ready;
-        }
-        let found = ready.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(FIRST);
-            let _ = std::fs::remove_file(beside(&program, "old.exe"));
-            loop {
-                let wait = match fetch(&program, env!("CARGO_PKG_VERSION"), get, works) {
-                    Ok(Some(version)) => {
-                        *found.lock().unwrap() = Some(version);
-                        return;
-                    }
-                    Ok(None) => EVERY,
-                    Err(e) => {
-                        eprintln!("update: {e}");
-                        AGAIN
-                    }
-                };
-                std::thread::sleep(wait);
+    /// How the search for a new version is going.
+    #[derive(Clone, Default, PartialEq)]
+    pub enum Search {
+        /// This copy is updated by something else.
+        #[default]
+        Never,
+        Waiting,
+        Looking,
+        Latest,
+        Failed,
+        /// The version that waits beside this one, ready to take over.
+        Ready(String),
+    }
+
+    /// Looks for updates now and then, or right away when asked.
+    #[derive(Clone, Default)]
+    pub struct Updates(Arc<(Mutex<(Search, bool)>, Condvar)>); // the bool: someone asked
+
+    impl Updates {
+        pub fn watch(program: PathBuf) -> Self {
+            let updates = Self::default();
+            // The copy inside the Claude app's extension belongs to that app
+            if program.ancestors().nth(2).is_some_and(|folder| folder.join("manifest.json").exists()) {
+                return updates;
             }
-        });
-        ready
+            updates.set(Search::Waiting);
+            let me = updates.clone();
+            std::thread::spawn(move || {
+                me.wait(FIRST);
+                let _ = std::fs::remove_file(beside(&program, "old.exe"));
+                loop {
+                    me.set(Search::Looking);
+                    let (found, wait) = match fetch(&program, env!("CARGO_PKG_VERSION"), get, works) {
+                        Ok(Some(version)) => (Search::Ready(version), Duration::MAX),
+                        Ok(None) => (Search::Latest, EVERY),
+                        Err(e) => {
+                            eprintln!("update: {e}");
+                            (Search::Failed, AGAIN)
+                        }
+                    };
+                    *me.0.0.lock().unwrap() = (found, false); // whoever asked meanwhile has the answer too
+                    me.wait(wait);
+                }
+            });
+            updates
+        }
+
+        pub fn get(&self) -> Search {
+            self.0.0.lock().unwrap().0.clone()
+        }
+
+        pub fn set(&self, search: Search) {
+            self.0.0.lock().unwrap().0 = search;
+        }
+
+        pub fn ask(&self) {
+            *self.0.0.lock().unwrap() = (Search::Looking, true);
+            self.0.1.notify_one();
+        }
+
+        /// Until the time is over or someone asks.
+        fn wait(&self, time: Duration) {
+            let (state, asked) = &*self.0;
+            let state = state.lock().unwrap();
+            if time == Duration::MAX {
+                drop(asked.wait_while(state, |s| !s.1));
+            } else {
+                drop(asked.wait_timeout_while(state, time, |s| !s.1));
+            }
+        }
     }
 
     /// Whether the new program starts and can draw her.

@@ -393,6 +393,16 @@ mod tests {
     }
 
     #[test]
+    fn she_answers_a_check_for_updates() {
+        let mut p = Puppet::new();
+        run(&mut p, 0, 100);
+        for (kind, version) in [("found", "9.9.9"), ("latest", "9.9.9"), ("failed", "")] {
+            p.call("tellUpdate", (kind, version));
+            assert_eq!(p.eval(&format!("String(words().length > 9 && words().includes('{version}'))")), "true", "{kind}");
+        }
+    }
+
+    #[test]
     fn she_nods_to_music_only_when_free() {
         let mut p = Puppet::new();
         p.call("startAt", (800.0, 600.0));
