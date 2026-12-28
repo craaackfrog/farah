@@ -55,8 +55,7 @@ A new platform gets its own folder beside these, with its own build. `android/` 
 
 ## Builds on GitHub
 
-- **Windows app.** Every change to `windows/` or `art/` is built. In a pull request the files are at the bottom of the run's page. On `main`, a new version goes to [Releases](https://github.com/craaackfrog/farah/releases) by itself, and a version already there is left alone.
-- **Watch face.** Every change to `watch/` or `art/` is built to check it, and the run keeps the previews. The `.apk` to install is not published there, because it needs the signing key and One UI Sans.
+Every change to `windows/` or `art/` builds the Windows app. In a pull request the files are at the bottom of the run's page. On `main`, a new version goes to [Releases](https://github.com/craaackfrog/farah/releases) by itself, and a version already there is left alone. The watch face is built by hand, because its `.apk` needs the signing key and One UI Sans.
 
 ## Versions
 
