@@ -41,6 +41,8 @@ const ANSWERS = {
   scarf: [['Bem anos cinquenta. Eu sei.', 'smug']],
   pencil: [['O lápis é meu. Nem pede.', 'side_glance']],
   hairLater: [['Depois do Ramadan e do Eid, combinado.', 'fond']],
+  siteAdded: [['Tá. Vou fingir que não vi.', 'side_glance']],
+  siteGone: [['Já posso olhar?', 'curious']],
   item: [['Tá, guardei.', 'neutral'], ['Essa eu gosto.', 'fond']]
 };
 const panel = { open: false, tab: 'clothes', line: '', checks: [], drawn: '' }; // checks: what to look at again when a setting changes
@@ -271,7 +273,7 @@ function pickHair(id) {
 }
 
 // ---------- Tabs ----------
-const TABS = { clothes: ['Clothes', clothesTab], habits: ['Habits', () => HABITS.map(habit)], desktop: ['Desktop', desktopTab], preview: ['Preview', previewTab] };
+const TABS = { clothes: ['Clothes', clothesTab], habits: ['Habits', () => HABITS.map(habit)], sites: ['Sites', sitesTab], desktop: ['Desktop', desktopTab], preview: ['Preview', previewTab] };
 function showTab(id) {
   panel.tab = id;
   panel.checks = [];
@@ -354,6 +356,33 @@ function birthdayField() {
   day.value = settings.birthday % 100;
   month.value = Math.floor(settings.birthday / 100);
   return make('div', { class: 'row' }, make('span', { class: 'grow' }, 'Your birthday'), day, month);
+}
+function sitesTab() {
+  const field = make('input', { type: 'text', 'aria-label': 'Site', placeholder: 'example.com', autocomplete: 'off', spellcheck: 'false', class: 'grow', keydown: (e) => { if (e.key === 'Enter') add(); } });
+  const note = make('p', { class: 'note', role: 'status' }), list = make('div');
+  const draw = () => list.replaceChildren(...readSites().map((site) => make('div', { class: 'row habit' }, make('b', {}, site), make('button', { class: 'link', 'aria-label': `Remove ${site}`, click: () => {
+    GM_setValue('sites', readSites().filter((other) => other !== site));
+    draw();
+    field.focus();
+    answer(...ANSWERS.siteGone[0]);
+  } }, 'Remove'))));
+  function add() {
+    const typed = field.value.split(/[\s,;]+/).filter(Boolean), bad = typed.filter((text) => !siteFrom(text));
+    const sites = readSites(), found = [...new Set(typed.map(siteFrom).filter(Boolean))].filter((site) => !sites.includes(site));
+    note.textContent = bad.length ? `Not a site: ${bad.join(', ')}` : '';
+    field.value = bad.join(' ');
+    if (!found.length) return;
+    GM_setValue('sites', [...sites, ...found].sort());
+    draw();
+    answer(...ANSWERS.siteAdded[0]);
+  }
+  draw();
+  return [
+    make('h2', {}, 'Where she looks away'),
+    make('p', { class: 'note' }, 'On these sites she sits in the corner with the sleep mask on, or whistles at nothing. Now and then something startles her. She reads nothing there and says nothing.'),
+    make('div', { class: 'row' }, field, make('button', { class: 'solid', click: add }, 'Add')), note, list,
+    make('p', { class: 'note' }, 'The list stays in this browser, and the Windows app never gets it. Pages already open need a reload.')
+  ];
 }
 function desktopTab() {
   if (!link.key) {

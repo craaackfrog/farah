@@ -10,6 +10,7 @@ const SEL = {
   notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble, #farah-panel',
   homeLink: 'a[href="/new"], a[href="/"]'
 };
+if (SITE) SEL.composer = ':not(*)'; // nothing you write elsewhere is hers to watch
 
 // ---------- Settings: kept by Tampermonkey, the same for every tab ----------
 // Up to 0.24 there was one value for each
@@ -37,7 +38,7 @@ const svgEl = (tag, attrs, parent) => {
 const host = document.createElement('div');
 host.id = 'farah-face';
 Object.assign(host.style, {
-  position: 'fixed', left: '0', top: '0', width: SIZE + 'px', height: SIZE + 'px', zIndex: '40', display: 'none',
+  position: 'fixed', left: '0', top: '0', width: SIZE + 'px', height: SIZE + 'px', zIndex: SITE ? '2147483647' : '40', display: 'none',
   borderRadius: SIZE / 4 + 'px', background: '#D97757', overflow: 'hidden', cursor: 'grab', touchAction: 'none', userSelect: 'none'
 });
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, role: 'img' });
@@ -133,16 +134,16 @@ function say(line) {
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
 // The last time she spoke is shared by every tab
-const mayTalk = () => allows('bubbles') && allows('shown') && !link.out && !document.hidden && !panel.open;
+const mayTalk = () => allows('bubbles') && allows('shown') && !SITE && !link.out && !document.hidden && !panel.open;
 const spokeAt = () => GM_getValue('spokeAt', 0), noteSpoke = (at) => GM_setValue('spokeAt', at);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
 // Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
-const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null) };
+const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null), offsetSite: GM_getValue('offsetSite', null) };
 
 // ---------- Eyes: the mouse and the caret. This part only reads positions. ----------
 addEventListener('pointermove', (e) => {
-  if (!e.movementX && !e.movementY) return; // a page shifting under a still mouse sends moves too
+  if (SITE || (!e.movementX && !e.movementY)) return; // a page shifting under a still mouse sends moves too
   glance(e.clientX, e.clientY);
 }, { passive: true, capture: true });
 addEventListener('input', (e) => {
@@ -190,7 +191,7 @@ function currentComposer(all = composers()) {
   if (pane.input) pane.x = middle(pane.input);
   return pane.input;
 }
-const offsetKey = () => { const all = composers(); return all.indexOf(currentComposer(all)) > 0 ? 'offsetSide' : 'offset'; };
+const offsetKey = () => { if (SITE) return 'offsetSite'; const all = composers(); return all.indexOf(currentComposer(all)) > 0 ? 'offsetSide' : 'offset'; };
 function moveTo(input) {
   if (!input || input === pane.input) return false;
   pane.input = input;
@@ -209,6 +210,8 @@ function follow(e) {
 for (const type of ['pointerdown', 'focusin', 'input']) addEventListener(type, follow, { passive: true, capture: true });
 
 function composerBox() {
+  // Elsewhere there is no composer, so she sits in the corner
+  if (SITE) return { box: { right: innerWidth - SIZE - 36, top: innerHeight - SIZE - 24, bottom: innerHeight - 24 }, column: null };
   const input = currentComposer();
   if (!input) return null;
   // The editable area sits inside a rounded box that also holds the buttons
@@ -293,7 +296,8 @@ host.addEventListener('pointermove', (e) => {
 for (const type of ['pointerup', 'pointercancel']) host.addEventListener(type, () => { letGo(type === 'pointerup'); holding(); });
 host.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  if (panel.open) closePanel();
+  if (SITE) settingsAtHome();
+  else if (panel.open) closePanel();
   else openPanel();
 });
 
@@ -522,6 +526,7 @@ function watch(key, area, now) {
 }
 function update() {
   readSettings(); // another tab may have changed them
+  if (SITE) return beShy();
   const now = Date.now(), all = composers(), input = currentComposer(all);
   readTags(isStreaming());
   for (const el of all) watch(el, areaOf(el, all), now);
@@ -538,11 +543,12 @@ function update() {
   listen();
   rename();
   place();
+  if (!document.hidden) openIfAsked();
   refreshPanel();
 }
 let queued = false;
 let ranAt = 0;
-new MutationObserver(() => {
+if (!SITE) new MutationObserver(() => {
   // Timers of a hidden tab can come a minute late, and the reply's mood should not
   if (document.hidden && Date.now() - ranAt > 500) { ranAt = Date.now(); update(); }
   if (queued) return;

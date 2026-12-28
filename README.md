@@ -11,6 +11,8 @@ Right-click her, in the page or on the desktop, or choose "Settings" in the Tamp
 
 The same panel picks her hair: the hijab, or her hair loose, in a headscarf or in a pencil bun. Loose hair gets messy when she naps. In Ramadan and Eid the hijab comes back by itself.
 
+Under "Sites" you can list other sites where she should look away. There she sits in the corner with the sleep mask over her eyes, or pushes it up and whistles at nothing, and now and then something startles her. For that the script is allowed on every page, but on one that is not in the list it ends at its first lines. On the listed ones it reads nothing of the page and she says nothing. The list stays in Tampermonkey's storage and never goes to the Windows app. A right click on her there opens the settings on claude.ai.
+
 There is one panel, in the page. The Windows app keeps a copy of what it says in `.farah` in your user folder, so the settings also hold with the browser closed. When the copies differ, the newest one wins. Only the weather needs the browser, because the script is what asks for it.
 
 The mood comes from a last line such as `[mood: smirk]` in each reply, which the script reads and hides. Claude has to be told to write it.
