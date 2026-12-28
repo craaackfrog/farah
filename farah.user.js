@@ -901,6 +901,7 @@ function stepBed(now, dt) {
 }
 
 const BLOB = FACE.draw(FACE.POSES.neutral, 0).paper; // the white shape behind her
+
 // Everything on screen at this moment, from back to front: groups of { m: matrix, o: opacity, paths: [{ d, fill, edge }] }. edge: how wide the path is also stroked in its own color.
 function compose() {
   const { t, take } = anim, groups = [];
@@ -914,16 +915,15 @@ function compose() {
   // The fit makes room for hats, and the head bobs as the mood changes
   const beat = nodding() ? Math.sin(Math.PI * nod / 8) : 0, lean = beat * 0.07;
   const sway = times(times(shift(505, 800 + Math.abs(beat) * 20), [Math.cos(lean), Math.sin(lean), -Math.sin(lean), Math.cos(lean), 0, 0]), shift(-505, -800));
-  const wall = times(WEAR.fitOf(fitNow()), WEAR.fitOf(hair.fit)); // what stays put while she moves
-  const still = times(wall, scaleAt(505, 0, side, 1)); // the shoulders
+  const still = times(times(WEAR.fitOf(fitNow()), WEAR.fitOf(hair.fit)), scaleAt(505, 0, side, 1)); // the shoulders
   const head = times(times(still, sway), shift(0, Math.sin(Math.PI * t) * 9));
   // The face turns a little inside the hijab or the hair, which reads better than pupils alone at this size
   const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
   const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
 
+  if (veil) add(shift(0, 0), [{ d: BLOB, fill: PAPER }]); // it never moves, or it would pass for a bigger hijab
   outfit(head, layers.back);
-  if (veil) add(wall, [{ d: BLOB, fill: PAPER }]); // moving with her, it would pass for a bigger hijab
-  else { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
+  if (!veil) { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
   add(head, hair.back);
   add(still, hair.body);
   add(head, behind && worn.now === 'eid' ? hair.under.map((p) => ({ ...p, fill: '#788C5D' })) : hair.under);
@@ -2188,9 +2188,11 @@ function portrait(look, id, cut = hairFor(new Date(), id)) {
 }
 function drawPortrait(look, id, cut) {
   const f = FACE.draw(FACE.POSES[look], 0), { layers, fit, edge } = WEAR.wear(id, 0), mark = FACE.marks(look, 0), hair = HAIR.build(cut), { veil, rim: edges } = hair;
-  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' }), g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
+  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' });
+  if (veil) svgEl('path', { d: BLOB, fill: PAPER }, el);
+  const g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
   const paths = [
-    ...layers.back, ...(veil ? [{ d: f.paper, fill: PAPER }] : [rimOf(edges.body), rimOf(edges.head)]),
+    ...layers.back, ...(veil ? [] : [rimOf(edges.body), rimOf(edges.head)]),
     ...hair.back, ...hair.body, ...hair.under, ...(veil ? layers.mid : []), ...hair.lines, { d: f.cheeks, fill: f.cheekFill },
     ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: LIPS }, { d: f.inner, fill: f.innerFill },
     ...layers.skin, ...hair.over, ...(edge && !veil ? rimmed(layers.front) : layers.front)
