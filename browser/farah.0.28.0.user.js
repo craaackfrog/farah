@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.27.0
-// @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
+// @version      0.28.0
+// @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather. On other sites you pick, she looks away.
 // @match        https://claude.ai/*
+// @match        *://*/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_getValue
@@ -11,6 +12,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
 // @grant        window.focus
 // @connect      api.open-meteo.com
 // @connect      geocoding-api.open-meteo.com
@@ -21,7 +23,13 @@
 (() => {
 'use strict';
 
-const VERSION = '0.27.0';
+const VERSION = '0.28.0';
+// Everywhere but claude.ai she only shows up on the sites typed into her settings. On any other page the script ends here.
+// The list stays in Tampermonkey's storage: it is never in the settings that the Windows app gets.
+const HOME = 'https://claude.ai/';
+const readSites = () => GM_getValue('sites', []);
+const SITE = location.hostname !== 'claude.ai';
+if (SITE && !readSites().some((site) => location.hostname === site || location.hostname.endsWith('.' + site))) return;
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
@@ -273,6 +281,13 @@ const WEAR = (() => {
       ...cut([[370, 300], [412, 272], [468, 270], [506, 292], [544, 270], [600, 272], [642, 300], [636, 346], [596, 372], [546, 368], [506, 346], [466, 368], [416, 372], [376, 346]], PINK, 15),
       line([[408, 322], [438, 338], [470, 322]], 11, IVORY), line([[542, 322], [574, 338], [604, 322]], 11, IVORY),
       line([[418, 334], [410, 348]], 8, IVORY), line([[460, 334], [468, 348]], 8, IVORY), line([[552, 334], [544, 348]], 8, IVORY), line([[594, 334], [602, 348]], 8, IVORY)
+    ] }) },
+    // The same mask pulled down over her eyes
+    blindfold: { fit: [1, 0, 0], mark: [0, 0], pin: [505, 490], draw: ({ line, cut }) => ({ front: [
+      line([[384, 482], [340, 470], [300, 452]], 16), line([[628, 482], [672, 470], [710, 452]], 16),
+      ...cut([[362, 470], [406, 436], [466, 434], [506, 458], [546, 434], [606, 436], [650, 470], [642, 522], [600, 552], [546, 546], [506, 518], [466, 546], [412, 552], [370, 522]], PINK, 15),
+      line([[402, 490], [436, 508], [472, 490]], 11, IVORY), line([[540, 490], [576, 508], [610, 490]], 11, IVORY),
+      line([[414, 503], [405, 518]], 8, IVORY), line([[461, 503], [470, 518]], 8, IVORY), line([[551, 503], [542, 518]], 8, IVORY), line([[599, 503], [608, 518]], 8, IVORY)
     ] }) },
     coffee: { edge: true, pin: [820, 710], fit: [0.94, -52, 18], mark: [-10, 0], draw: ({ line, cut }) => ({ front: [
       line([[900, 668], [968, 660], [966, 742], [888, 752]], 20),
@@ -1330,6 +1345,7 @@ const SEL = {
   notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble, #farah-panel',
   homeLink: 'a[href="/new"], a[href="/"]'
 };
+if (SITE) SEL.composer = ':not(*)'; // nothing you write elsewhere is hers to watch
 
 // ---------- Settings: kept by Tampermonkey, the same for every tab ----------
 // Up to 0.24 there was one value for each
@@ -1357,7 +1373,7 @@ const svgEl = (tag, attrs, parent) => {
 const host = document.createElement('div');
 host.id = 'farah-face';
 Object.assign(host.style, {
-  position: 'fixed', left: '0', top: '0', width: SIZE + 'px', height: SIZE + 'px', zIndex: '40', display: 'none',
+  position: 'fixed', left: '0', top: '0', width: SIZE + 'px', height: SIZE + 'px', zIndex: SITE ? '2147483647' : '40', display: 'none',
   borderRadius: SIZE / 4 + 'px', background: '#D97757', overflow: 'hidden', cursor: 'grab', touchAction: 'none', userSelect: 'none'
 });
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, role: 'img' });
@@ -1453,16 +1469,16 @@ function say(line) {
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
 // The last time she spoke is shared by every tab
-const mayTalk = () => allows('bubbles') && allows('shown') && !link.out && !document.hidden && !panel.open;
+const mayTalk = () => allows('bubbles') && allows('shown') && !SITE && !link.out && !document.hidden && !panel.open;
 const spokeAt = () => GM_getValue('spokeAt', 0), noteSpoke = (at) => GM_setValue('spokeAt', at);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
 // Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
-const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null) };
+const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null), offsetSite: GM_getValue('offsetSite', null) };
 
 // ---------- Eyes: the mouse and the caret. This part only reads positions. ----------
 addEventListener('pointermove', (e) => {
-  if (!e.movementX && !e.movementY) return; // a page shifting under a still mouse sends moves too
+  if (SITE || (!e.movementX && !e.movementY)) return; // a page shifting under a still mouse sends moves too
   glance(e.clientX, e.clientY);
 }, { passive: true, capture: true });
 addEventListener('input', (e) => {
@@ -1510,7 +1526,7 @@ function currentComposer(all = composers()) {
   if (pane.input) pane.x = middle(pane.input);
   return pane.input;
 }
-const offsetKey = () => { const all = composers(); return all.indexOf(currentComposer(all)) > 0 ? 'offsetSide' : 'offset'; };
+const offsetKey = () => { if (SITE) return 'offsetSite'; const all = composers(); return all.indexOf(currentComposer(all)) > 0 ? 'offsetSide' : 'offset'; };
 function moveTo(input) {
   if (!input || input === pane.input) return false;
   pane.input = input;
@@ -1529,6 +1545,8 @@ function follow(e) {
 for (const type of ['pointerdown', 'focusin', 'input']) addEventListener(type, follow, { passive: true, capture: true });
 
 function composerBox() {
+  // Elsewhere there is no composer, so she sits in the corner
+  if (SITE) return { box: { right: innerWidth - SIZE - 36, top: innerHeight - SIZE - 24, bottom: innerHeight - 24 }, column: null };
   const input = currentComposer();
   if (!input) return null;
   // The editable area sits inside a rounded box that also holds the buttons
@@ -1613,7 +1631,8 @@ host.addEventListener('pointermove', (e) => {
 for (const type of ['pointerup', 'pointercancel']) host.addEventListener(type, () => { letGo(type === 'pointerup'); holding(); });
 host.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  if (panel.open) closePanel();
+  if (SITE) settingsAtHome();
+  else if (panel.open) closePanel();
   else openPanel();
 });
 
@@ -1842,6 +1861,7 @@ function watch(key, area, now) {
 }
 function update() {
   readSettings(); // another tab may have changed them
+  if (SITE) return beShy();
   const now = Date.now(), all = composers(), input = currentComposer(all);
   readTags(isStreaming());
   for (const el of all) watch(el, areaOf(el, all), now);
@@ -1858,11 +1878,12 @@ function update() {
   listen();
   rename();
   place();
+  if (!document.hidden) openIfAsked();
   refreshPanel();
 }
 let queued = false;
 let ranAt = 0;
-new MutationObserver(() => {
+if (!SITE) new MutationObserver(() => {
   // Timers of a hidden tab can come a minute late, and the reply's mood should not
   if (document.hidden && Date.now() - ranAt > 500) { ranAt = Date.now(); update(); }
   if (queued) return;
@@ -1942,7 +1963,7 @@ function listen() {
     music = !!answer && !!answer.music;
     if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
-    if (answer && answer.panel) openPanel();
+    if (answer && answer.panel) { if (SITE) settingsAtHome(); else openPanel(); }
     listen();
   }, 40 * 1000);
 }
@@ -2036,6 +2057,56 @@ function linkTo(key, done) {
   askApp('/hello', {}, (answer, status) => { listen(); done(answer ? 200 : status); });
 }
 
+// ---------- Sites you picked: she keeps the sleep mask on or looks away whistling, and now and then something startles her ----------
+// She reads nothing on these pages, has no lines about them, and never tells the Windows app where she is.
+const MASKED = [20 * 1000, 45 * 1000]; // shortest and longest time between two whistles
+const SCARE_EVERY = [2 * 60 * 1000, 6 * 60 * 1000], SCARE_SOON = [10 * 1000, 90 * 1000], SCARE_MS = 2200;
+let whistleAt = Date.now() + between(MASKED);
+// Kept for all pages together, since each one you open starts the script again
+const scareIn = (range) => GM_setValue('scareAt', Date.now() + between(range));
+if (SITE && GM_getValue('scareAt', 0) < Date.now()) scareIn(SCARE_SOON);
+
+function beShy() {
+  const now = Date.now(), free = onScreen() && body.mode === 'rest' && !idle && now > reaction.until;
+  if (free && now > GM_getValue('scareAt', 0)) {
+    scareIn(SCARE_EVERY);
+    turnAway(false);
+    return react('startled', SCARE_MS); // comes back here
+  }
+  if (free && now > whistleAt) {
+    whistleAt = now + between(MASKED);
+    turnAway(false);
+    if (shown !== 'sleepy' && !calm.matches) startIdle('idle', 'whistle');
+  }
+  // Up on her forehead when her eyes have something to do. As something tried on, it also keeps the other scenes away.
+  tryOn = idle || now < reaction.until ? 'nightcap' : 'blindfold';
+  setLook(null);
+  listen();
+  place();
+}
+
+// "https://www.example.com/page" -> "example.com", or null when it is not a site
+function siteFrom(typed) {
+  try {
+    const { hostname } = new URL(/^[a-z]+:\/\//i.test(typed) ? typed : 'https://' + typed.replace(/^\*\./, ''));
+    const site = hostname.replace(/^www\./, '');
+    return /^[^.]+(\.[^.]+)+$/.test(site) && site !== 'claude.ai' ? site : null;
+  } catch { return null; }
+}
+
+// Other sites could read the settings if they were open there, so they open on claude.ai
+const ASKED_MS = 60 * 1000;
+function settingsAtHome() {
+  GM_setValue('panelAskedAt', Date.now());
+  GM_openInTab(HOME + 'new', { active: true });
+}
+function openIfAsked() {
+  const at = GM_getValue('panelAskedAt', 0);
+  if (!at) return;
+  GM_setValue('panelAskedAt', 0);
+  if (Date.now() - at < ASKED_MS) openPanel();
+}
+
 // ---------- Settings panel: a big speech balloon of hers, opened by a right click on her ----------
 const UPDATE_URL = 'https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js';
 const PANEL = { W: 456, H: 640, LEAST: 320, GAP: 24 };
@@ -2079,6 +2150,8 @@ const ANSWERS = {
   scarf: [['Bem anos cinquenta. Eu sei.', 'smug']],
   pencil: [['O lápis é meu. Nem pede.', 'side_glance']],
   hairLater: [['Depois do Ramadan e do Eid, combinado.', 'fond']],
+  siteAdded: [['Tá. Vou fingir que não vi.', 'side_glance']],
+  siteGone: [['Já posso olhar?', 'curious']],
   item: [['Tá, guardei.', 'neutral'], ['Essa eu gosto.', 'fond']]
 };
 const panel = { open: false, tab: 'clothes', line: '', checks: [], drawn: '' }; // checks: what to look at again when a setting changes
@@ -2309,7 +2382,7 @@ function pickHair(id) {
 }
 
 // ---------- Tabs ----------
-const TABS = { clothes: ['Clothes', clothesTab], habits: ['Habits', () => HABITS.map(habit)], desktop: ['Desktop', desktopTab], preview: ['Preview', previewTab] };
+const TABS = { clothes: ['Clothes', clothesTab], habits: ['Habits', () => HABITS.map(habit)], sites: ['Sites', sitesTab], desktop: ['Desktop', desktopTab], preview: ['Preview', previewTab] };
 function showTab(id) {
   panel.tab = id;
   panel.checks = [];
@@ -2393,6 +2466,33 @@ function birthdayField() {
   month.value = Math.floor(settings.birthday / 100);
   return make('div', { class: 'row' }, make('span', { class: 'grow' }, 'Your birthday'), day, month);
 }
+function sitesTab() {
+  const field = make('input', { type: 'text', 'aria-label': 'Site', placeholder: 'example.com', autocomplete: 'off', spellcheck: 'false', class: 'grow', keydown: (e) => { if (e.key === 'Enter') add(); } });
+  const note = make('p', { class: 'note', role: 'status' }), list = make('div');
+  const draw = () => list.replaceChildren(...readSites().map((site) => make('div', { class: 'row habit' }, make('b', {}, site), make('button', { class: 'link', 'aria-label': `Remove ${site}`, click: () => {
+    GM_setValue('sites', readSites().filter((other) => other !== site));
+    draw();
+    field.focus();
+    answer(...ANSWERS.siteGone[0]);
+  } }, 'Remove'))));
+  function add() {
+    const typed = field.value.split(/[\s,;]+/).filter(Boolean), bad = typed.filter((text) => !siteFrom(text));
+    const sites = readSites(), found = [...new Set(typed.map(siteFrom).filter(Boolean))].filter((site) => !sites.includes(site));
+    note.textContent = bad.length ? `Not a site: ${bad.join(', ')}` : '';
+    field.value = bad.join(' ');
+    if (!found.length) return;
+    GM_setValue('sites', [...sites, ...found].sort());
+    draw();
+    answer(...ANSWERS.siteAdded[0]);
+  }
+  draw();
+  return [
+    make('h2', {}, 'Where she looks away'),
+    make('p', { class: 'note' }, 'On these sites she sits in the corner with the sleep mask on, or whistles at nothing. Now and then something startles her. She reads nothing there and says nothing.'),
+    make('div', { class: 'row' }, field, make('button', { class: 'solid', click: add }, 'Add')), note, list,
+    make('p', { class: 'note' }, 'The list stays in this browser, and the Windows app never gets it. Pages already open need a reload.')
+  ];
+}
 function desktopTab() {
   if (!link.key) {
     const field = make('input', { type: 'text', 'aria-label': 'Link code', placeholder: 'Link code', autocomplete: 'off', class: 'grow', keydown: (e) => { if (e.key === 'Enter') go(); } });
@@ -2438,7 +2538,7 @@ function previewTab() {
   ];
 }
 
-GM_registerMenuCommand('Settings', openPanel);
+GM_registerMenuCommand('Settings', SITE ? settingsAtHome : openPanel);
 listen();
 paint();
 update();

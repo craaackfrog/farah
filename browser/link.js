@@ -67,7 +67,7 @@ function listen() {
     music = !!answer && !!answer.music;
     if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
-    if (answer && answer.panel) openPanel();
+    if (answer && answer.panel) { if (SITE) settingsAtHome(); else openPanel(); }
     listen();
   }, 40 * 1000);
 }

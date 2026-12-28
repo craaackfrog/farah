@@ -1,4 +1,4 @@
-GM_registerMenuCommand('Settings', openPanel);
+GM_registerMenuCommand('Settings', SITE ? settingsAtHome : openPanel);
 listen();
 paint();
 update();
