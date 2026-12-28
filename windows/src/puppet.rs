@@ -409,10 +409,36 @@ mod tests {
     #[test]
     fn knows_ramadan_and_eid() {
         let p = Puppet::new();
-        let wear = |date: &str| p.eval(&format!("String(pickFor(new Date({date}), 0, null))"));
+        let wear = |date: &str| p.eval(&format!("String(pickFor(new Date({date}), null))"));
         assert_eq!(wear("2027, 1, 8, 19"), "lantern");
         assert_eq!(wear("2027, 2, 9, 12"), "eid");
         assert_eq!(wear("2027, 2, 12, 19"), "null");
         assert_eq!(wear("2026, 11, 31, 12"), "sparkler");
+    }
+
+    #[test]
+    fn what_is_turned_off_stays_off() {
+        let mut p = Puppet::new();
+        p.call("startAt", (800.0, 600.0));
+        let set = |p: &Puppet, off: &str| p.call("setSettings", (format!(r#"{{"off":[{off}],"birthday":320,"at":1}}"#),));
+        let wear = |p: &Puppet, date: &str, sky: &str| p.eval(&format!("String(pickFor(new Date({date}), {sky}))"));
+        set(&p, "");
+        assert_eq!(wear(&p, "2026, 2, 20, 12", "'umbrella'"), "party");
+        assert_eq!(wear(&p, "2026, 2, 18, 8", "'umbrella'"), "umbrella");
+        set(&p, r#""umbrella","party""#);
+        assert_eq!(wear(&p, "2026, 2, 20, 12", "null"), "frog", "the next thing for that day");
+        assert_eq!(wear(&p, "2026, 2, 18, 8", "'umbrella'"), "coffee");
+        assert_eq!(wear(&p, "2026, 2, 18, 8", "'storm'"), "storm");
+        set(&p, r#""weather","hours","dates""#);
+        assert_eq!(wear(&p, "2026, 2, 20, 8", "'storm'"), "null");
+        set(&p, r#""nightcap""#);
+        assert_eq!(wear(&p, "2026, 2, 18, 3", "null"), "null", "no coffee at three in the morning");
+
+        set(&p, r#""skips","music","dinner","bubbles""#);
+        p.call("setNotices", (1,));
+        p.call("setMusic", ("Song", "Band"));
+        p.eval("Date.prototype.getHours = () => 23; satAt = Date.now() - 4 * 36e5; Math.random = () => 0; saidAt = 0; nextIdle = Infinity; ''");
+        run(&mut p, 0, 3000);
+        assert_eq!(p.eval("[words(), forPage, String(nodding()), String(idle), body.pos.join(), notices].join('|')"), "||false|null|800,600|1", "only the dot");
     }
 }

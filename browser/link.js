@@ -5,7 +5,7 @@ const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
-const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, follow: GM_getValue('follow', true), awayTimer: 0, tab: Math.random().toString(36).slice(2) };
+const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
 function askApp(path, body, done, timeout = 5000) {
   return GM_xmlhttpRequest({
@@ -53,6 +53,7 @@ function listen() {
       link.wait = null;
       link.up = !!answer;
       if (!answer) { link.retry = Date.now() + RETRY_MS; setOut(false); return; }
+      shareSettings();
       listen();
       arrived();
     });
@@ -66,6 +67,7 @@ function listen() {
     music = !!answer && !!answer.music;
     if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
+    if (answer && answer.panel) openPanel();
     listen();
   }, 40 * 1000);
 }
@@ -88,12 +90,12 @@ const isHere = () => !document.hidden && document.hasFocus();
 function arrived() {
   clearTimeout(link.awayTimer);
   if (!link.key || !isHere()) return;
-  askApp('/follow/in', { tab: link.tab, follow: link.follow, view: pageView() }, () => {});
+  askApp('/follow/in', { tab: link.tab, follow: allows('follow'), view: pageView() }, () => {});
 }
 function left() {
   clearTimeout(link.awayTimer);
   link.awayTimer = setTimeout(() => {
-    if (isHere() || !link.up || link.out || link.leaving || !link.follow || hidden) return;
+    if (isHere() || !link.up || link.out || link.leaving || !allows('follow') || !allows('shown')) return;
     link.leaving = true;
     const [x, y] = body.pos;
     askApp('/follow/out', { tab: link.tab, x, y }, wentOut);
@@ -121,7 +123,7 @@ function tellApp(dressed) {
   if (!link.key || !(document.hidden ? GM_getValue('out', false) : link.out)) return;
   const now = Date.now(), watching = target.field && performance.now() < target.until;
   const news = {
-    tab: link.tab, bubbles, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
+    tab: link.tab, mood: woken ? 'neutral' : mood, tagged, lastMood, since: working ? streamStart : 0, wear: dressed,
     react: reaction.until > now ? [reaction.id, reaction.until] : null,
     caret: watching ? [...caretPoint(target.field).map(Math.round), Math.round((now + target.until - performance.now()) / 1000) * 1000] : null,
     view: document.hasFocus() ? pageView() : null
@@ -144,23 +146,17 @@ function replyReady() {
   ask();
 }
 
-function askKey() {
-  const typed = prompt('Link code of the Windows app: right-click Farah by the clock and choose "Copy link code". Leave it empty to unlink.', '');
-  if (typed === null) return;
-  const key = typed.trim().toLowerCase();
-  if (key && !/^[0-9a-f]{32}$/.test(key)) { alert('That is not a link code. Nothing was changed.'); return; }
+
+// ---------- The app keeps a copy of the settings, so they hold with the browser closed. The newest copy wins. ----------
+function shareSettings() {
+  if (!link.key) return;
+  askApp('/settings', settings, (theirs) => { if (theirs && theirs.at > settings.at) keepSettings(theirs); });
+}
+// Links to the app with the code it shows, or unlinks with an empty one. done hears how it went: 200, 403 or 0 for no answer.
+function linkTo(key, done) {
   stopListening();
   GM_setValue('linkKey', link.key = key);
-  if (!key) { link.up = false; setOut(false); return; }
   link.up = false;
-  askApp('/hello', {}, (answer, status) => {
-    alert(answer ? 'Linked. Throw her hard at an edge of the page.' : status === 403 ? 'The app did not accept that code.' : 'The app did not answer. Is it open? The code was saved.');
-    listen();
-  });
+  if (!key) { setOut(false); return done(200); }
+  askApp('/hello', {}, (answer, status) => { listen(); done(answer ? 200 : status); });
 }
-GM_registerMenuCommand('Link the Windows app', askKey);
-GM_registerMenuCommand('Follow me to other tabs and windows: on or off', () => {
-  GM_setValue('follow', link.follow = !link.follow);
-  alert(link.follow ? 'She will follow you, with the Windows app open.' : 'She will stay where you leave her.');
-});
-listen();
