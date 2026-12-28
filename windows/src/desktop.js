@@ -34,8 +34,8 @@ function balloon(w, h) {
 }
 
 // ---------- Useful things: replies that wait, music, dinner ----------
-const CALL_EVERY = 9000, CALLS = 3; // then only the dot stays
-const LEAPS = [0, 420, 840, 1260, 1680]; // when each jump of a call starts
+const CALL_EVERY = 9000, CALLS = 2; // then only the dot stays
+const LEAPS = [0, 360, 720]; // when each skip of a call starts
 const LONG_SIT = 3 * 60 * 60 * 1000, BREAK_MS = 10 * 60 * 1000, NAG_EVERY = 12 * 60 * 60 * 1000;
 let notices = 0, calls = 0, callAt = 0, leaps = 0, called = false;
 let satAt = Date.now(), naggedAt = -Infinity, track = '';
@@ -44,11 +44,11 @@ function setNotices(n) {
   notices = n;
   paint();
 }
-// A small jump that leans to one side. The spring brings her back to her place.
+// A light skip that leans a little to one side. The spring brings her back to her place.
 function leap(side) {
-  body.speed = [side * 260, -900];
-  body.spin += side * 300;
-  body.squash[1] = 0.12;
+  body.speed = [side * 60, -270];
+  body.spin += side * 70;
+  body.squash[1] = 0.03;
   body.pos[1] -= 1; // off her place, or she would count as settled
   wake();
 }
