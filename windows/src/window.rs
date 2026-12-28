@@ -3,7 +3,7 @@
 use crate::link::{self, Link, Settings};
 use crate::music::{self, Track};
 use crate::puppet::{EDGE, Puppet, ROOM, SIZE};
-use crate::update;
+use crate::update::{self, Search, Updates};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -158,8 +158,11 @@ struct App {
     follow: bool,
     /// When to open claude.ai for the settings, if no page has shown them by then.
     panel_due: Option<Instant>,
-    /// The version that waits beside this one, ready to take over.
-    update: Arc<Mutex<Option<String>>>,
+    updates: Updates,
+    /// "Check for updates" was chosen, and its answer is still to come.
+    asked: bool,
+    /// When to change to the new version that was asked for: she says so first.
+    change_due: Option<Instant>,
     /// Since when no page shows her, while she is in the browser.
     lost: Option<Instant>,
 }
@@ -224,7 +227,9 @@ pub fn run(seat: Option<Seat>) {
             start: now,
             looked: now,
             follow: false,
-            update: std::env::current_exe().map(update::watch).unwrap_or_default(),
+            updates: std::env::current_exe().map(Updates::watch).unwrap_or_default(),
+            asked: false,
+            change_due: None,
             panel_due: None,
             lost: None,
         };
@@ -278,7 +283,9 @@ impl App {
             }
             if self.looked.elapsed().as_millis() > 1000 {
                 self.look_around();
-                if self.update.lock().unwrap().is_some() && idle_ms() > QUIET_MS && self.take_over() {
+                self.answer();
+                let due = self.change_due.map_or(idle_ms() > QUIET_MS, |at| Instant::now() > at);
+                if due && matches!(self.updates.get(), Search::Ready(_)) && self.take_over() {
                     return;
                 }
             }
@@ -583,9 +590,27 @@ impl App {
         self.puppet.call("setOut", (false,));
     }
 
+    /// Says what came out of "Check for updates".
+    fn answer(&mut self) {
+        let search = self.updates.get();
+        if !self.asked || search == Search::Looking {
+            return;
+        }
+        self.asked = false;
+        match search {
+            Search::Ready(version) => {
+                self.puppet.call("tellUpdate", ("found", version));
+                self.change_due = Some(Instant::now() + Duration::from_secs(3));
+            }
+            Search::Latest => self.puppet.call("tellUpdate", ("latest", env!("CARGO_PKG_VERSION"))),
+            _ => self.puppet.call("tellUpdate", ("failed", "")),
+        }
+    }
+
     /// Opens the new version in the place of this one. Returns whether this one should close.
     fn take_over(&mut self) -> bool {
-        *self.update.lock().unwrap() = None; // once is enough: after a failure, the next start tries again
+        self.change_due = None;
+        self.updates.set(Search::Failed); // unless she closes now. Asking or the next start tries again
         let Ok(program) = std::env::current_exe() else { return false };
         if let Err(e) = update::swap(&program) {
             eprintln!("update: {e}");
@@ -605,17 +630,25 @@ impl App {
 
     fn menu(&mut self) -> bool {
         let out = self.link.state.lock().unwrap().out;
-        let update = self.update.lock().unwrap().as_ref().map(|version| format!("Update to {version} now"));
+        let search = self.updates.get();
+        let (check, note) = match &search {
+            Search::Never => (None, ""),
+            Search::Ready(version) => (Some(format!("Update to {version} now")), ""),
+            Search::Looking => (Some("Checking for updates...".into()), ""),
+            Search::Waiting => (Some("Check for updates".into()), ""),
+            Search::Latest => (Some("Check for updates".into()), ", up to date"),
+            Search::Failed => (Some("Check for updates".into()), ", last check failed"),
+        };
         let picked = unsafe {
             let menu = CreatePopupMenu();
             for (id, text) in [(1, if out { "Send her to the browser" } else { "Bring her to the desktop" }), (2, "Settings"), (3, "Copy link code"), (4, "Quit")] {
                 AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            match &update {
-                Some(text) => AppendMenuW(menu, MF_STRING, 5, wide(text).as_ptr()),
-                None => AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(concat!("Farah ", env!("CARGO_PKG_VERSION"))).as_ptr()),
-            };
+            if let Some(text) = &check {
+                AppendMenuW(menu, if search == Search::Looking { MF_STRING | MF_GRAYED } else { MF_STRING }, 5, wide(text).as_ptr());
+            }
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&format!("Farah {}{note}", env!("CARGO_PKG_VERSION"))).as_ptr());
             let mut p = POINT { x: 0, y: 0 };
             GetCursorPos(&mut p);
             SetForegroundWindow(self.window); // or the menu would stay open after a click elsewhere
@@ -632,7 +665,11 @@ impl App {
             2 => self.open_settings(),
             3 => copy(self.window, &self.key),
             4 => return false,
-            5 => return !self.take_over(),
+            5 if matches!(search, Search::Ready(_)) => return !self.take_over(),
+            5 => {
+                self.updates.ask();
+                self.asked = true;
+            }
             _ => {}
         }
         true

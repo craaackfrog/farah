@@ -84,6 +84,8 @@ function stepBed(now, dt) {
   return moved || before !== bed.mess;
 }
 
+const BLOB = FACE.draw(FACE.POSES.neutral, 0).paper; // the white shape behind her
+
 // Everything on screen at this moment, from back to front: groups of { m: matrix, o: opacity, paths: [{ d, fill, edge }] }. edge: how wide the path is also stroked in its own color.
 function compose() {
   const { t, take } = anim, groups = [];
@@ -103,9 +105,9 @@ function compose() {
   const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
   const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
 
+  if (veil) add(shift(0, 0), [{ d: BLOB, fill: PAPER }]); // it never moves, or it would pass for a bigger hijab
   outfit(head, layers.back);
-  if (veil) add(head, [{ d: f.paper, fill: PAPER }]);
-  else { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
+  if (!veil) { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
   add(head, hair.back);
   add(still, hair.body);
   add(head, behind && worn.now === 'eid' ? hair.under.map((p) => ({ ...p, fill: '#788C5D' })) : hair.under);

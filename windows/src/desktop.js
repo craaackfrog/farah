@@ -23,6 +23,8 @@ let speech = { line: '', until: 0 }, saidAt = 0, balloonKey = '', forPage = '';
 const mayTalk = () => onScreen() && allows('bubbles');
 const spokeAt = () => saidAt, noteSpoke = (at) => { saidAt = at; };
 function say(line, ms = SPEAK_MS) { lastLine = line; speech = { line, until: clock + ms }; }
+const UPDATE_LINES = { found: (v) => `Achei a ${v}. Troco de roupa e já volto.`, latest: (v) => `Já tô na última, a ${v}. Ansiedade tua.`, failed: () => 'O GitHub não me atendeu. Tenta de novo daqui a pouco.' };
+function tellUpdate(kind, version) { if (onScreen()) say(UPDATE_LINES[kind](version)); } // asked for, so it speaks even with the balloons off
 function hush() { speech.until = 0; }
 const words = () => (clock < speech.until && onScreen() ? speech.line : '');
 // Where a balloon with a box of w by h goes, then its drawing if that changed

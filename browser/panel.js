@@ -150,9 +150,11 @@ function portrait(look, id, cut = hairFor(new Date(), id)) {
 }
 function drawPortrait(look, id, cut) {
   const f = FACE.draw(FACE.POSES[look], 0), { layers, fit, edge } = WEAR.wear(id, 0), mark = FACE.marks(look, 0), hair = HAIR.build(cut), { veil, rim: edges } = hair;
-  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' }), g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
+  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' });
+  if (veil) svgEl('path', { d: BLOB, fill: PAPER }, el);
+  const g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
   const paths = [
-    ...layers.back, ...(veil ? [{ d: f.paper, fill: PAPER }] : [rimOf(edges.body), rimOf(edges.head)]),
+    ...layers.back, ...(veil ? [] : [rimOf(edges.body), rimOf(edges.head)]),
     ...hair.back, ...hair.body, ...hair.under, ...(veil ? layers.mid : []), ...hair.lines, { d: f.cheeks, fill: f.cheekFill },
     ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: LIPS }, { d: f.inner, fill: f.innerFill },
     ...layers.skin, ...hair.over, ...(edge && !veil ? rimmed(layers.front) : layers.front)

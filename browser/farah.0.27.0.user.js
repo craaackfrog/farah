@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.26.0
+// @version      0.27.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -21,7 +21,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.26.0';
+const VERSION = '0.27.0';
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
@@ -900,6 +900,8 @@ function stepBed(now, dt) {
   return moved || before !== bed.mess;
 }
 
+const BLOB = FACE.draw(FACE.POSES.neutral, 0).paper; // the white shape behind her
+
 // Everything on screen at this moment, from back to front: groups of { m: matrix, o: opacity, paths: [{ d, fill, edge }] }. edge: how wide the path is also stroked in its own color.
 function compose() {
   const { t, take } = anim, groups = [];
@@ -919,9 +921,9 @@ function compose() {
   const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
   const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
 
+  if (veil) add(shift(0, 0), [{ d: BLOB, fill: PAPER }]); // it never moves, or it would pass for a bigger hijab
   outfit(head, layers.back);
-  if (veil) add(head, [{ d: f.paper, fill: PAPER }]);
-  else { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
+  if (!veil) { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
   add(head, hair.back);
   add(still, hair.body);
   add(head, behind && worn.now === 'eid' ? hair.under.map((p) => ({ ...p, fill: '#788C5D' })) : hair.under);
@@ -2186,9 +2188,11 @@ function portrait(look, id, cut = hairFor(new Date(), id)) {
 }
 function drawPortrait(look, id, cut) {
   const f = FACE.draw(FACE.POSES[look], 0), { layers, fit, edge } = WEAR.wear(id, 0), mark = FACE.marks(look, 0), hair = HAIR.build(cut), { veil, rim: edges } = hair;
-  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' }), g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
+  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' });
+  if (veil) svgEl('path', { d: BLOB, fill: PAPER }, el);
+  const g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
   const paths = [
-    ...layers.back, ...(veil ? [{ d: f.paper, fill: PAPER }] : [rimOf(edges.body), rimOf(edges.head)]),
+    ...layers.back, ...(veil ? [] : [rimOf(edges.body), rimOf(edges.head)]),
     ...hair.back, ...hair.body, ...hair.under, ...(veil ? layers.mid : []), ...hair.lines, { d: f.cheeks, fill: f.cheekFill },
     ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: LIPS }, { d: f.inner, fill: f.innerFill },
     ...layers.skin, ...hair.over, ...(edge && !veil ? rimmed(layers.front) : layers.front)

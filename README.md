@@ -30,7 +30,7 @@ She also comes along by herself when you go to another tab or window, and goes b
 - After three hours without a ten-minute break, late at night, she asks about dinner. Once a night.
 - She steps aside while something fills her screen, such as a film, a game or a presentation.
 
-**Updates.** A minute after she opens, and then twice a day, the app asks GitHub for the latest release. A newer one is downloaded beside the running file, compared with the size and the SHA-256 that GitHub gives, and tried out. It takes over once nobody has touched the computer for five minutes, or right away from her menu, and she comes back in the same place. The file keeps the name and the folder you gave it. A version that does not start is thrown away. Nothing but the request itself goes to GitHub.
+**Updates.** A minute after she opens, and then twice a day, the app asks GitHub for the latest release. A newer one is downloaded beside the running file, compared with the size and the SHA-256 that GitHub gives, and tried out. It takes over once nobody has touched the computer for five minutes, or right away from her menu. "Check for updates" in the menu looks at once and changes to what it finds. She comes back in the same place. The file keeps the name and the folder you gave it. A version that does not start is thrown away. Nothing but the request itself goes to GitHub.
 
 **With the Claude app for Windows.** Open `farah.[version].mcpb` with it. That adds a tool, `set_mood`, which Claude calls to change her face.
 
