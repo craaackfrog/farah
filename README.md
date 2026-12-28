@@ -9,6 +9,8 @@ Open [farah.user.js](https://raw.githubusercontent.com/craaackfrog/farah/main/fa
 
 Right-click her, in the page or on the desktop, or choose "Settings" in the Tampermonkey menu. The panel turns off the weather, the times of day or the special dates, or a single accessory, and each of her habits. Pointing at an accessory makes her try it on. The city for the weather goes to Open-Meteo.com, which gives the forecast.
 
+The same panel picks her hair: the hijab, or her hair loose, in a headscarf or in a pencil bun. Loose hair gets messy when she naps. In Ramadan and Eid the hijab comes back by itself.
+
 There is one panel, in the page. The Windows app keeps a copy of what it says in `.farah` in your user folder, so the settings also hold with the browser closed. When the copies differ, the newest one wins. Only the weather needs the browser, because the script is what asks for it.
 
 The mood comes from a last line such as `[mood: smirk]` in each reply, which the script reads and hides. Claude has to be told to write it.
@@ -51,7 +53,7 @@ One folder for each place she lives in, and one for what they share.
 
 | Folder | What is in it |
 | --- | --- |
-| `art/` | Her drawing (`face.js`), how she moves (`puppet.js`) and the icons. Every platform reads from here and none keeps a copy, so a change to her face reaches all of them. |
+| `art/` | Her drawing (`face.js`), her hijab and her hair (`hair.js`), how she moves (`puppet.js`) and the icons. Every platform reads from here and none keeps a copy, so a change to her face reaches all of them. |
 | `browser/` | What she needs on claude.ai, and the current `farah.[version].user.js`. `node browser/build.mjs` joins it with `art/` into the script. |
 | `watch/` | The Wear OS face, described above. `watch/build.mjs` builds the `.apk`. |
 | `windows/` | The Windows app, in Rust. `cargo test` in there runs on any system, and `windows/pack.sh dist` builds the `.exe` and the `.mcpb`. To try an update without releasing one, build with `--features try-updates`, which looks for it on this computer. |

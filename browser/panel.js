@@ -6,6 +6,7 @@ const CLOTHES = [
   { id: 'hours', name: 'Time of day', items: [['nightcap', 'Sleep mask'], ['coffee', 'Morning'], ['sunglasses', 'Weekend']] },
   { id: 'dates', name: 'Special dates', items: [['party', 'Birthday'], ['lantern', 'Ramadan'], ['eid', 'Eid'], ['sparkler', 'New Year'], ['feathers', 'Carnival'], ['frog', 'March 20'], ['moustache', 'April 1'], ['straw', 'June fair'], ['witch', 'Halloween'], ['cat', 'Friday 13'], ['antlers', 'Christmas']] }
 ];
+const HAIRS = [['hijab', 'Hijab'], ['official', 'Loose'], ['scarf', 'Headscarf'], ['pencil', 'Pencil bun']];
 const HABITS = [
   ['shown', 'Show her on claude.ai', 'Off, Settings in the Tampermonkey menu brings her back.'],
   ['bubbles', 'Speech bubble', 'A short line now and then.'],
@@ -35,6 +36,11 @@ const ANSWERS = {
   skips: [['Só o pontinho, discreta.', 'neutral'], ['Uns pulinhos, só.', 'smirk']],
   music: [['Danço por dentro.', 'side_glance'], ['Aumenta aí.', 'fond']],
   dinner: [['Depois não reclama de fome.', 'skeptical'], ['Alguém tem que cuidar.', 'smug']],
+  hijab: [['De volta ao clássico.', 'fond']],
+  official: [['Soltei. Não te acostuma.', 'smirk']],
+  scarf: [['Bem anos cinquenta. Eu sei.', 'smug']],
+  pencil: [['O lápis é meu. Nem pede.', 'side_glance']],
+  hairLater: [['Depois do Ramadan e do Eid, combinado.', 'fond']],
   item: [['Tá, guardei.', 'neutral'], ['Essa eu gosto.', 'fond']]
 };
 const panel = { open: false, tab: 'clothes', line: '', checks: [], drawn: '' }; // checks: what to look at again when a setting changes
@@ -84,6 +90,9 @@ panelCss.replaceSync(`
 #farah-panel .tile[aria-pressed=false] svg { background: #E3DACC; }
 #farah-panel .tile[aria-pressed=false] svg g { opacity: 0.4; }
 #farah-panel .tile:disabled { cursor: default; }
+#farah-panel .hairs { grid-template-columns: repeat(4, minmax(0, 1fr)); padding-bottom: 4px; }
+#farah-panel .hairs .tile[aria-checked=true] { font-weight: 600; }
+#farah-panel .hairs .tile[aria-checked=true] svg { box-shadow: 0 0 0 3px #FAF9F5, 0 0 0 6px #141413; }
 #farah-panel .choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 #farah-panel .choice { min-height: 40px; padding: 0 6px; border: 2px solid #141413; border-radius: 12px; font-size: 13.5px; }
 #farah-panel .places { display: flex; flex-direction: column; gap: 6px; }
@@ -134,20 +143,26 @@ function sheet(w, h, tail, below) {
   const line = edge.map(([x, y]) => [x * K, y * K]);
   return [{ d: paper(5, 6, 8), fill: '#D97757' }, { d: paper(-1, 1, 10), fill: '#FAF9F5' }, { d: brush([...line, line[0], line[1]], 22, 1.7), fill: INK }];
 }
-// A still of her in a mood or with an accessory. Drawn once, then copied.
+// A still of her in a mood or with an accessory, in the hair she has now unless another is asked for. Drawn once, then copied.
 const portraits = {};
-function portrait(look, id) {
-  return (portraits[look + id] ||= drawPortrait(look, id)).cloneNode(true);
+function portrait(look, id, cut = hairFor(new Date(), id)) {
+  return (portraits[[look, id, cut]] ||= drawPortrait(look, id, cut)).cloneNode(true);
 }
-function drawPortrait(look, id) {
-  const f = FACE.draw(FACE.POSES[look], 0), { layers, fit } = WEAR.wear(id, 0), mark = FACE.marks(look, 0);
-  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' }), g = svgEl('g', { transform: `matrix(${WEAR.fitOf(fit).join(' ')})` }, el);
+function drawPortrait(look, id, cut) {
+  const f = FACE.draw(FACE.POSES[look], 0), { layers, fit, edge } = WEAR.wear(id, 0), mark = FACE.marks(look, 0), hair = HAIR.build(cut), { veil, rim: edges } = hair;
+  const el = svgEl('svg', { viewBox: '80 65 860 860', 'aria-hidden': 'true' }), g = svgEl('g', { transform: `matrix(${times(WEAR.fitOf(fit), WEAR.fitOf(hair.fit)).join(' ')})` }, el);
   const paths = [
-    ...layers.back, { d: f.paper, fill: '#FAF9F5' }, ...layers.mid, { d: f.hijab, fill: INK }, { d: f.cheeks, fill: f.cheekFill },
-    ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: '#B8606A' }, { d: f.inner, fill: f.innerFill },
-    ...layers.skin, ...layers.front, ...(id ? [] : [{ d: mark.ink, fill: INK }, { d: mark.drop, fill: '#6A9BCC' }])
+    ...layers.back, ...(veil ? [{ d: f.paper, fill: PAPER }] : [rimOf(edges.body), rimOf(edges.head)]),
+    ...hair.back, ...hair.body, ...hair.under, ...(veil ? layers.mid : []), ...hair.lines, { d: f.cheeks, fill: f.cheekFill },
+    ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: LIPS }, { d: f.inner, fill: f.innerFill },
+    ...layers.skin, ...hair.over, ...(edge && !veil ? rimmed(layers.front) : layers.front)
   ];
-  for (const { d, fill } of paths) if (d) svgEl('path', { d, fill }, g);
+  for (const p of paths) if (p.d) rim(svgEl('path', { d: p.d, fill: p.fill }, g), p);
+  if (!id) {
+    const beside = svgEl('g', { transform: `translate(${mark.at[1] < 400 ? hair.mark.join(' ') : '0 0'})` }, g);
+    svgEl('path', { d: mark.ink, fill: INK }, beside);
+    svgEl('path', { d: mark.drop, fill: '#6A9BCC' }, beside);
+  }
   return el;
 }
 
@@ -181,7 +196,7 @@ function closePanel() {
   if (!panel.open) return;
   const had = panelEl.contains(document.activeElement);
   panel.open = false;
-  tryOn = null;
+  tryOn = tryHair = null;
   panelEl.style.display = 'none';
   update();
   if (had) currentComposer()?.focus({ preventScroll: true });
@@ -239,19 +254,45 @@ function wearing(id) {
   tryOn = id;
   update();
 }
+function combing(id) {
+  tryHair = id;
+  update();
+}
+function pickHair(id) {
+  change({ hair: id });
+  answer(...ANSWERS[hairFor(new Date(), null) === id ? id : 'hairLater'][0]);
+  // Every portrait below follows the new hair
+  const { scrollTop } = bodyEl;
+  showTab('clothes');
+  bodyEl.scrollTop = scrollTop;
+  bodyEl.querySelector(`[data-hair=${id}]`).focus({ preventScroll: true });
+}
 
 // ---------- Tabs ----------
 const TABS = { clothes: ['Clothes', clothesTab], habits: ['Habits', () => HABITS.map(habit)], desktop: ['Desktop', desktopTab], preview: ['Preview', previewTab] };
 function showTab(id) {
   panel.tab = id;
   panel.checks = [];
-  tryOn = null;
+  tryOn = tryHair = null;
   tabsEl.replaceChildren(...Object.entries(TABS).map(([tab, [name]]) => make('button', { 'aria-pressed': tab === id, click: () => { showTab(tab); tabsEl.querySelector('[aria-pressed=true]').focus(); } }, name)));
   bodyEl.replaceChildren(...TABS[id][1]());
   bodyEl.scrollTop = 0;
 }
+function hairTiles() {
+  const now = () => HAIR.ids.includes(settings.hair) ? settings.hair : 'hijab';
+  return [
+    make('h2', {}, 'Hair'),
+    make('div', { class: 'grid hairs', role: 'radiogroup', 'aria-label': 'Hair' }, ...HAIRS.map(([id, label]) => {
+      const on = () => combing(id), off = () => { if (tryHair === id) combing(null); };
+      const el = make('button', { class: 'tile', role: 'radio', 'data-hair': id, click: () => pickHair(id), pointerenter: on, pointerleave: off, focus: on, blur: off }, portrait('smirk', null, id), label);
+      check(() => el.setAttribute('aria-checked', now() === id));
+      return el;
+    })),
+    make('p', { class: 'note' }, 'Loose, it gets messy when she naps. In Ramadan and Eid the hijab comes back by itself.')
+  ];
+}
 function clothesTab() {
-  return CLOTHES.flatMap(({ id: group, name, items }) => [
+  return [...hairTiles(), ...CLOTHES.flatMap(({ id: group, name, items }) => [
     make('div', { class: 'row' }, make('h2', {}, name), switchFor(group, name)),
     ...(group === 'weather' ? cityField() : group === 'dates' ? [birthdayField()] : []),
     make('div', { class: 'grid' }, ...items.map(([id, label]) => {
@@ -260,7 +301,7 @@ function clothesTab() {
       check(() => { el.disabled = !allows(group); el.setAttribute('aria-pressed', allows(group) && allows(id)); });
       return el;
     }))
-  ]);
+  ])];
 }
 function cityField() {
   const field = make('input', { type: 'text', 'aria-label': 'City', placeholder: 'Your city', autocomplete: 'off', class: 'grow', change: search, keydown: (e) => { if (e.key === 'Enter') field.blur(); } });

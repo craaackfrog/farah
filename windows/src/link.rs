@@ -43,6 +43,9 @@ pub struct State {
 pub struct Settings {
     off: Vec<String>,
     birthday: u32,
+    /// Empty from a script older than 0.26, which means the hijab.
+    #[serde(default)]
+    hair: String,
     at: u64,
 }
 
@@ -451,7 +454,7 @@ mod tests {
         let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
         let p = link.port;
         let send = move |body: &str| send(p, &format!("POST /settings HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
-        let new = r#"{"off":["weather"],"birthday":320,"at":5}"#;
+        let new = r#"{"off":["weather"],"birthday":320,"hair":"pencil","at":5}"#;
         assert!(send(new).ends_with(new));
         assert!(send(r#"{"off":[],"birthday":0,"at":0}"#).ends_with(new), "a browser that knows less learns them");
         assert!(send(r#"{"off":"all"}"#).starts_with("HTTP/1.1 400"));

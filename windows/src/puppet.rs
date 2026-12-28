@@ -1,11 +1,12 @@
 //! Runs the shared JavaScript puppet and turns what it draws into pixels.
 
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Runtime, function::IntoArgs};
-use tiny_skia::{Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transform};
+use tiny_skia::{Color, FillRule, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 const CODE: &str = concat!(
     include_str!("shim.js"),
     include_str!("../../art/face.js"),
+    include_str!("../../art/hair.js"),
     include_str!("../../art/puppet.js"),
     include_str!("desktop.js")
 );
@@ -27,10 +28,17 @@ pub struct Step {
     pub speed: [f64; 2],
 }
 
+struct Shape {
+    path: Path,
+    color: Color,
+    /// How wide it is also stroked in its own color, or 0.
+    edge: f32,
+}
+
 struct Group {
     matrix: Transform,
     opacity: f32,
-    paths: Vec<(Path, Color)>,
+    paths: Vec<Shape>,
 }
 
 pub struct Puppet {
@@ -123,8 +131,13 @@ impl Puppet {
 
 fn draw(picture: &mut Pixmap, groups: &[Group], view: Transform, mask: Option<&Mask>) {
     for group in groups {
-        for (path, color) in &group.paths {
-            picture.fill_path(path, &paint(*color, group.opacity), FillRule::Winding, view.pre_concat(group.matrix), mask);
+        for Shape { path, color, edge } in &group.paths {
+            let (paint, place) = (paint(*color, group.opacity), view.pre_concat(group.matrix));
+            picture.fill_path(path, &paint, FillRule::Winding, place, mask);
+            if *edge > 0.0 {
+                let stroke = Stroke { width: *edge, line_join: LineJoin::Round, ..Stroke::default() };
+                picture.stroke_path(path, &paint, &stroke, place, mask);
+            }
         }
     }
 }
@@ -167,8 +180,9 @@ fn read_groups(text: &str) -> Vec<Group> {
             if let [a, b, c, d, e, f, opacity] = n[..] {
                 groups.push(Group { matrix: Transform::from_row(a, b, c, d, e, f), opacity, paths: Vec::new() });
             }
-        } else if let (Some((fill, d)), Some(group)) = (line.strip_prefix("p ").and_then(|l| l.split_once('\t')), groups.last_mut()) {
-            group.paths.extend(read_path(d).zip(read_color(fill)));
+        } else if let (Some((look, d)), Some(group)) = (line.strip_prefix("p ").and_then(|l| l.split_once('\t')), groups.last_mut()) {
+            let (fill, edge) = look.split_once(' ').unwrap_or((look, "0"));
+            group.paths.extend(read_path(d).zip(read_color(fill)).map(|(path, color)| Shape { path, color, edge: edge.parse().unwrap_or(0.0) }));
         }
     }
     groups
@@ -250,6 +264,17 @@ mod tests {
             let wanted: usize = p.eval("String(compose().reduce((n, g) => n + g.paths.length, 0))").parse().unwrap();
             assert_eq!(p.groups.iter().map(|g| g.paths.len()).sum::<usize>(), wanted, "{id}: every path was read");
         }
+        for id in p.eval("HAIR.ids.join()").split(',') {
+            for away in [0, 1] {
+                p.eval(&format!("settings.hair = '{id}'; wear('cat'); comb('{id}'); locks.t = 1; bed.mess = 1; turn.t = {away}; ''"));
+                anim_done(&mut p);
+                let wanted: usize = p.eval("String(compose().reduce((n, g) => n + g.paths.length, 0))").parse().unwrap();
+                assert!(wanted > 5);
+                assert_eq!(p.groups.iter().map(|g| g.paths.len()).sum::<usize>(), wanted, "{id}: every path was read");
+                let rims = p.groups.iter().flat_map(|g| &g.paths).filter(|s| s.edge > 0.0).count();
+                assert_eq!(rims, if id == "hijab" { 0 } else { 3 }, "{id}: shoulders, hair and the black cat stand out");
+            }
+        }
     }
 
     /// Writes the icons of the program and of the bundle: cargo test -- --ignored icon
@@ -268,8 +293,8 @@ mod tests {
             head.extend((at as u32).to_le_bytes());
             at += image.len();
         }
-        std::fs::write("farah.ico", [head, images.concat()].concat()).unwrap();
-        std::fs::write("mcpb/icon.png", p.render(512.0 / SIZE, [0.0, 1.0, 1.0], SIZE).encode_png().unwrap()).unwrap();
+        std::fs::write("../art/farah.ico", [head, images.concat()].concat()).unwrap();
+        std::fs::write("../art/icon.png", p.render(512.0 / SIZE, [0.0, 1.0, 1.0], SIZE).encode_png().unwrap()).unwrap();
     }
 
     fn anim_done(p: &mut Puppet) {
@@ -414,6 +439,11 @@ mod tests {
         assert_eq!(wear("2027, 2, 9, 12"), "eid");
         assert_eq!(wear("2027, 2, 12, 19"), "null");
         assert_eq!(wear("2026, 11, 31, 12"), "sparkler");
+        let hair = |date: &str| p.eval(&format!("settings.hair = 'official'; hairFor(new Date({date}), null)"));
+        assert_eq!(hair("2027, 1, 8, 12"), "hijab", "all day in Ramadan");
+        assert_eq!(hair("2027, 2, 9, 12"), "hijab");
+        assert_eq!(hair("2027, 2, 12, 12"), "official");
+        assert_eq!(p.eval("hairFor(new Date(2027, 5, 1), 'lantern')"), "hijab", "and with what she wears for them");
     }
 
     #[test]

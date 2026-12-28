@@ -20,8 +20,8 @@ const REST_MS = 15 * 1000; // no idle scene this soon after typing or after a ne
 // ---------- Settings: what was turned off. Each place keeps a copy, and the newest one wins ----------
 // off holds ids: 'weather', 'hours' and 'dates' for groups of accessories, an accessory's own id, and
 // 'shown', 'bubbles', 'scenes', 'typing', 'mouse', 'follow', 'skips', 'music' and 'dinner' for what she does.
-// birthday is month * 100 + day, or 0 when it is not set. at is when they last changed.
-let settings = { off: [], birthday: 0, at: 0 };
+// birthday is month * 100 + day, or 0 when it is not set. hair is one of HAIR.ids. at is when they last changed.
+let settings = { off: [], birthday: 0, hair: 'hijab', at: 0 };
 const allows = (id) => !settings.off.includes(id);
 
 // ---------- Animation ----------
@@ -33,7 +33,9 @@ const fitNow = () => { const to = WEAR.wear(worn.now, 0).fit, e = worn.t * worn.
 // The old accessory shrinks away, then the new one pops in
 const turn = { away: false, t: 0 }; // t: 0 facing you, 1 back turned
 const FACE_ONLY = ['sunglasses', 'eid']; // accessories with a front layer that can't be seen from behind
-const scenery = { list: [], framed: false, o: 0 }; // the props of the scene on screen, and how visible they are
+const scenery = { list: [], framed: false, edge: false, o: 0 }; // the props of the scene on screen, and how visible they are
+const locks = { old: null, now: null, t: 1 }; // her hair or hijab. She spins once to change it.
+const bed = { mess: 0, asleep: false, wokeAt: -Infinity, beat: 0 }; // hair down gets messy in her sleep: mess goes from 0 to 1
 
 // Matrices are [a, b, c, d, e, f], as in SVG
 const times = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
@@ -41,41 +43,86 @@ const shift = (x, y) => [1, 0, 0, 1, x, y];
 const scaleAt = (x, y, sx, sy = sx) => [sx, 0, 0, sy, x - x * sx, y - y * sy];
 const INK = '#141413';
 
-// Everything on screen at this moment, from back to front: groups of { m: matrix, o: opacity, paths: [{ d, fill }] }
+// ---------- Hair ----------
+const LIPS = '#D97757', PAPER = '#FAF9F5';
+const rimOf = (d, edge = 34) => ({ d, fill: PAPER, edge });
+const rimmed = (list) => [rimOf(list.map((p) => p.d).join(''), 14), ...list];
+const wave = (ms, long, late = 0) => Math.sin(2 * Math.PI * (ms / long + late));
+// The tufts rise and fall with her breath, and jump when she wakes
+function bedSway() {
+  const now = performance.now(), calm = bed.asleep ? bed.mess : 0, since = now - bed.wokeAt, shock = since < 2500 ? Math.exp(-since / 420) * Math.cos(2 * Math.PI * since / 300) : 0;
+  return {
+    mess: bed.mess, loose: 9 * calm * wave(now, 3000, 0.1) + 20 * shock,
+    top: [7 * calm * wave(now, 3000) + 30 * shock, 1 + 0.3 * Math.abs(shock)], side: [-6 * calm * wave(now, 3000, 0.12) - 24 * shock, 1],
+    back: [6 * calm * wave(now, 3000, 0.2) + 26 * shock, 1], low: [5 * calm * wave(now, 3000, 0.3) + 18 * shock, 1]
+  };
+}
+const hairNow = () => locks.t < 0.5 ? locks.old : locks.now;
+const drawHair = (id, take) => id === 'official' && bed.mess > 0 ? HAIR.build('bed', take, bedSway()) : HAIR.build(id, take);
+const holy = (now) => { const moon = hijri(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12)); return { ramadan: Math.floor(moon / 100) === 9, eid: (moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213) }; };
+// The hijab comes back by itself in Ramadan and Eid, and with what she wears for them
+function hairFor(now, dressed) {
+  const { ramadan, eid } = holy(now);
+  return ramadan || eid || dressed === 'eid' || dressed === 'lantern' || !HAIR.ids.includes(settings.hair) ? 'hijab' : settings.hair;
+}
+function comb(id) {
+  if (id === locks.now) return;
+  locks.old = locks.now || id;
+  locks.t = calm.matches || !locks.now ? 1 : 0;
+  locks.now = id;
+  if (calm.matches) paint();
+}
+// Falls asleep messy, stays so for a moment after waking, then tidies up. Says whether anything moved.
+function stepBed(now, dt) {
+  const asleep = shown === 'sleepy' && !idle && hairNow() === 'official';
+  if (bed.asleep && !asleep) bed.wokeAt = now;
+  bed.asleep = asleep;
+  const want = asleep || now - bed.wokeAt < 3000 ? 1 : 0, before = bed.mess;
+  bed.mess = want ? Math.min(1, bed.mess + dt / 900) : Math.max(0, bed.mess - dt / 500);
+  const beat = bed.mess ? Math.floor(now / (now - bed.wokeAt < 2500 ? 33 : 80)) : 0, moved = beat !== bed.beat;
+  bed.beat = beat;
+  return moved || before !== bed.mess;
+}
+
+// Everything on screen at this moment, from back to front: groups of { m: matrix, o: opacity, paths: [{ d, fill, edge }] }. edge: how wide the path is also stroked in its own color.
 function compose() {
   const { t, take } = anim, groups = [];
   const add = (m, paths, o = 1) => groups.push({ m, o, paths: paths.filter((p) => p.d) });
   const cover = t < 1 && anim.cover ? Math.max(0, 1 - Math.abs(t - 0.38) / 0.22) * 0.9 : 0; // half-blink while the gaze jumps
   const f = FACE.draw(FACE.blink(FACE.gaze(FACE.mix(anim.from, anim.to, t), eyes), Math.max(cover, anim.shut)), take);
-  const changing = worn.t < 0.35, { layers, pin: [px, py], mark: aside } = WEAR.wear(changing ? worn.old : worn.now, take);
+  const changing = worn.t < 0.35, { layers, pin: [px, py], mark: aside, edge } = WEAR.wear(changing ? worn.old : worn.now, take);
   const size = worn.t >= 1 ? 1 : changing ? 1 - worn.t / 0.35 : Math.max(0, FACE.spring(FACE.span(worn.t, 0.35, 1)));
-  const behind = turn.t > 0.5, side = Math.max(0.04, Math.abs(Math.cos(Math.PI * turn.t * turn.t * (3 - 2 * turn.t))));
+  const behind = turn.t > 0.5, spun = (v) => Math.abs(Math.cos(Math.PI * v * v * (3 - 2 * v))), side = Math.max(0.04, spun(turn.t) * spun(locks.t));
+  const id = hairNow() || 'hijab', hair = behind ? HAIR.behind(id, take) : drawHair(id, take), { veil, rim } = hair;
   // The fit makes room for hats, and the head bobs as the mood changes
   const beat = nodding() ? Math.sin(Math.PI * nod / 8) : 0, lean = beat * 0.07;
   const sway = times(times(shift(505, 800 + Math.abs(beat) * 20), [Math.cos(lean), Math.sin(lean), -Math.sin(lean), Math.cos(lean), 0, 0]), shift(-505, -800));
-  const head = times(times(times(WEAR.fitOf(fitNow()), scaleAt(505, 0, side, 1)), sway), shift(0, Math.sin(Math.PI * t) * 9));
-  // The face turns a little inside the hijab, which reads better than pupils alone at this size
+  const still = times(times(WEAR.fitOf(fitNow()), WEAR.fitOf(hair.fit)), scaleAt(505, 0, side, 1)); // the shoulders
+  const head = times(times(still, sway), shift(0, Math.sin(Math.PI * t) * 9));
+  // The face turns a little inside the hijab or the hair, which reads better than pupils alone at this size
   const features = times(head, shift(eyes.x * eyes.w * 13, eyes.y * eyes.w * 9));
   const outfit = (m, list) => { if (size >= 0.08) add(times(m, scaleAt(px, py, size)), list); };
 
   outfit(head, layers.back);
-  add(head, [{ d: f.paper, fill: '#FAF9F5' }]);
-  if (behind) {
-    const { cloth, lines } = FACE.back(take);
-    add(head, [{ d: cloth, fill: worn.now === 'eid' ? '#788C5D' : '#FAF9F5' }, { d: lines, fill: INK }]);
-  } else {
-    outfit(head, layers.mid);
-    add(head, [{ d: f.hijab, fill: INK }]);
-    add(features, [{ d: f.cheeks, fill: f.cheekFill }, ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: '#B8606A' }, { d: f.inner, fill: f.innerFill }]);
+  if (veil) add(head, [{ d: f.paper, fill: PAPER }]);
+  else { add(still, [rimOf(rim.body)]); add(head, [rimOf(rim.head)]); }
+  add(head, hair.back);
+  add(still, hair.body);
+  add(head, behind && worn.now === 'eid' ? hair.under.map((p) => ({ ...p, fill: '#788C5D' })) : hair.under);
+  if (!behind && veil) outfit(head, layers.mid);
+  add(head, hair.lines);
+  if (!behind) {
+    add(features, [{ d: f.cheeks, fill: f.cheekFill }, ...['nose', 'eyes', 'brows'].map((name) => ({ d: f[name], fill: INK })), { d: f.lips, fill: LIPS }, { d: f.inner, fill: f.innerFill }]);
     outfit(features, layers.skin);
+    add(head, hair.over);
   }
-  if (!behind || !FACE_ONLY.includes(worn.now)) outfit(head, layers.front);
+  if (!behind || !FACE_ONLY.includes(worn.now)) outfit(head, edge && !veil ? rimmed(layers.front) : layers.front);
   if (behind) return groups;
   const leaving = t < 0.3, mark = FACE.marks(leaving ? anim.fromId : anim.toId, take), [x, y] = mark.at;
   const pop = leaving ? 1 - t / 0.3 : Math.max(0, FACE.spring(FACE.span(t, 0.5, 1)));
-  const [mx, my] = y < 400 ? aside : [0, 0]; // marks in the air step aside for a hat, marks on the cheeks stay
+  const [mx, my] = y < 400 ? aside.map((v, i) => v + hair.mark[i]) : [0, 0]; // marks in the air step aside for hats and hair, marks on the cheeks stay
   if (pop >= 0.08) add(times(times(head, shift(mx, my)), scaleAt(x, y, pop)), [{ d: mark.ink, fill: INK }, { d: mark.drop, fill: '#6A9BCC' }]);
-  if (scenery.o > 0) add(scenery.framed ? shift(0, 0) : head, scenery.list, scenery.o);
+  if (scenery.o > 0) add(scenery.framed ? shift(0, 0) : head, scenery.edge && !veil && scenery.list.length ? rimmed(scenery.list) : scenery.list, scenery.o);
   return groups;
 }
 
@@ -146,11 +193,11 @@ let nextIdle = performance.now() + between(IDLE_EVERY) / 2, nextEffort = 0, mood
 const played = { idle: null, effort: null }; // the last of each kind, so none repeats right away
 let lastMood = 'neutral'; // of the last tagged reply, even after a new message
 let mood = 'neutral', tagged = false, shown = 'neutral', working = false, streamStart = 0; // what the reply asks for, and what she shows
-let active = Date.now(), tryOn = null; // tryOn: an accessory being tried on in the settings
+let active = Date.now(), tryOn = null, tryHair = null; // an accessory or a hairstyle being tried on in the settings
 function startIdle(kind, id) {
   played[kind] = id;
   idle = { id, ms: 0, over: shown };
-  Object.assign(scenery, { list: [], framed: PLAYS.framed(id), o: 1 });
+  Object.assign(scenery, { list: [], framed: PLAYS.framed(id), edge: PLAYS.edge(id), o: 1 });
   if (kind !== 'idle') { if (LINES[kind]) maySay(kind); } else maySay(new Date().getHours() < 5 ? 'late' : 'idle');
 }
 function stopIdle() {
@@ -178,6 +225,8 @@ function tick() {
   let dirty = false;
   if (anim.t < 1) { anim.t = Math.min(1, anim.t + dt / 560); blinkAt = Math.max(blinkAt, now + 900); dirty = true; }
   if (worn.t < 1) { worn.t = Math.min(1, worn.t + dt / 520); dirty = true; }
+  if (locks.t < 1) { locks.t = Math.min(1, locks.t + dt / 620); dirty = true; }
+  if (stepBed(now, dt)) dirty = true;
   const facing = turn.away ? 1 : 0;
   if (turn.t !== facing) { turn.t = facing ? Math.min(1, turn.t + dt / 520) : Math.max(0, turn.t - dt / 520); dirty = true; }
   const b = (now - blinkAt) / 190, shut = b > 0 && b < 1 ? Math.sin(Math.PI * b) : 0;
@@ -369,7 +418,11 @@ function setLook(dressed) {
   if (idle && (idle.over !== shown || (idle.id !== 'dizzy' && typedAt > performance.now() - 1500))) stopIdle();
   if (!idle) show(shown);
   // A costume is wrong when someone is having a bad time
-  wear(shown === 'concerned' ? null : tryOn || dressed);
+  const next = shown === 'concerned' ? null : tryOn || dressed;
+  wear(next);
+  comb(tryHair || hairFor(new Date(), next));
+  const mess = shown === 'sleepy' && locks.now === 'official' ? 1 : 0;
+  if (calm.matches && mess !== bed.mess) { bed.mess = mess; paint(); }
 }
 
 // ---------- What she says: a short line, rarely ----------
@@ -425,11 +478,11 @@ const easter = (y) => {
 function pickFor(now, sky) {
   const y = now.getFullYear(), md = (now.getMonth() + 1) * 100 + now.getDate(), hour = now.getHours(), weekday = now.getDay();
   const day = new Date(y, now.getMonth(), now.getDate(), 12), toEaster = Math.round((easter(y) - day) / 864e5 + 0.5);
-  const moon = hijri(day), ramadan = Math.floor(moon / 100) === 9;
+  const { ramadan, eid } = holy(now);
   // The first one that is due and not turned off
   const found = [
     ['dates', 'party', md === settings.birthday],
-    ['dates', 'eid', (moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213)],
+    ['dates', 'eid', eid],
     ['dates', 'lantern', ramadan && (hour >= 18 || hour < 6)],
     ['dates', 'sparkler', md === 1231 || md === 101],
     ['dates', 'feathers', toEaster >= 47 && toEaster <= 50],
