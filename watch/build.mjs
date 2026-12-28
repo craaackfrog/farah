@@ -16,7 +16,7 @@ rmSync(`${out}/project`, { recursive: true, force: true });
 for (const dir of ['drawable-nodpi', 'raw', 'xml', 'values', 'font']) mkdirSync(`${res}/${dir}`, { recursive: true });
 
 const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 480, height: 480 } });
-await page.addScriptTag({ content: `${read('../art/face.js')}\n${read('scene.js')}\n${read('render.js')}` });
+await page.addScriptTag({ content: `${read('../art/face.js')}\n${read('../art/hair.js')}\n${read('scene.js')}\n${read('render.js')}` });
 
 // ---------- Fonts: One UI Sans is only bundled when fonts.py was given it, else the watch's own font stands in ----------
 const bundled = readdirSync(FONTS).filter((f) => f.endsWith('.ttf'));

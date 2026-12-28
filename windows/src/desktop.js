@@ -15,7 +15,7 @@ function paint() {
   const groups = compose();
   // A dot for a reply that waits
   if (notices) groups.push({ m: [1, 0, 0, 1, 0, 0], o: 1, paths: [{ d: FACE.tools.disc(190, 175, 62, 62), fill: '#FAF9F5' }, { d: FACE.tools.disc(190, 175, 46, 46), fill: '#C46686' }] });
-  painted = groups.map(({ m, o, paths }) => ['g ' + [...m, o].join(' '), ...paths.map((p) => `p ${p.fill}\t${p.d}`)].join('\n')).join('\n');
+  painted = groups.map(({ m, o, paths }) => ['g ' + [...m, o].join(' '), ...paths.map((p) => `p ${p.fill}${p.edge ? ' ' + p.edge : ''}\t${p.d}`)].join('\n')).join('\n');
 }
 
 // ---------- What she says here: the window measures the words and draws the balloon ----------

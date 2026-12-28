@@ -15,7 +15,7 @@ const SEL = {
 // Up to 0.24 there was one value for each
 const OLD_SETTINGS = {
   off: [['shown', !GM_getValue('hidden', false)], ['bubbles', GM_getValue('bubbles', true)], ['follow', GM_getValue('follow', true)]].filter(([, on]) => !on).map(([id]) => id),
-  birthday: GM_getValue('birthday', 0), at: 0
+  birthday: GM_getValue('birthday', 0), hair: 'hijab', at: 0
 };
 const readSettings = () => { settings = GM_getValue('settings', OLD_SETTINGS); };
 readSettings();
@@ -43,6 +43,11 @@ Object.assign(host.style, {
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, role: 'img' });
 host.append(svg);
 document.body.append(host);
+// Some shapes are also stroked in their own color, to stand out from what is behind them
+function rim(el, { fill, edge }) {
+  if (edge) for (const [k, v] of [['stroke', fill], ['stroke-width', edge], ['stroke-linejoin', 'round']]) el.setAttribute(k, v);
+  else el.removeAttribute('stroke');
+}
 function paint() {
   const groups = compose();
   while (svg.childElementCount > groups.length) svg.lastChild.remove();
@@ -53,7 +58,7 @@ function paint() {
     g.setAttribute('opacity', o);
     while (g.childElementCount > paths.length) g.lastChild.remove();
     while (g.childElementCount < paths.length) svgEl('path', {}, g);
-    paths.forEach((p, k) => { g.children[k].setAttribute('d', p.d); g.children[k].setAttribute('fill', p.fill); });
+    paths.forEach((p, k) => { g.children[k].setAttribute('d', p.d); g.children[k].setAttribute('fill', p.fill); rim(g.children[k], p); });
   });
   placeBubble();
 }
@@ -429,7 +434,7 @@ function diagnostics() {
   const tags = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walk.nextNode()) if (/\[mood:/i.test(walk.currentNode.nodeValue)) tags.push(chain(walk.currentNode.parentElement));
   return JSON.stringify({
-    version: VERSION, project: location.pathname.includes('/project/'), streaming: isStreaming(), mood, shown: anim.toId, wearing: worn.now,
+    version: VERSION, project: location.pathname.includes('/project/'), streaming: isStreaming(), mood, shown: anim.toId, wearing: worn.now, hair: hairNow(),
     read: [...document.querySelectorAll('[data-farah-mood]')].map((el) => el.dataset.farahMood),
     sent: document.querySelectorAll(SEL.sent).length, composers: document.querySelectorAll(SEL.composer).length, panes: composers().length, pane: composers().indexOf(currentComposer()), tags: tags.slice(-4),
     brand: [...document.querySelectorAll(SEL.homeLink), ...wordmarks()].map((el) => {

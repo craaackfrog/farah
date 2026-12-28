@@ -1,21 +1,29 @@
 // What the watch face shows and when. The build turns this into the APK, and the design board plays it live.
-// Expects FACE, WEAR and PLAYS from ../art/face.js. Units are the 480 x 480 canvas of the Watch Face Format.
+// Expects FACE, WEAR and PLAYS from ../art/face.js, and HAIR from ../art/hair.js. Units are the 480 x 480 canvas of the Watch Face Format.
 const WATCH = (() => {
   const { brush, disc, blob } = FACE.tools;
   const INK = '#000000', IVORY = '#FAF9F5', CLAY = '#D97757', STRAW = '#EBCB8B';
   const SCALE = 0.45, HEAD = [SCALE, 0, 0, SCALE, 240 - 505 * SCALE, 208 - 160 * SCALE]; // her head stands on the bottom edge
   const times = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
-  // On black her hijab is cloth in clay around a paper face
-  const CLOTH = blob([...FACE.tools.HOOD, [650, 880], [505, 890], [360, 880]]), SKIN = blob(FACE.tools.OPENING.slice(0, -1));
+  // On black her hijab is cloth in clay around a paper face. It has a drawing of its own, simpler than the one in art/.
+  const wide = (p) => p.map(([x, y]) => [505 + (x - 505) * 1.14, y]);
+  const HOOD = wide([[270, 860], [312, 660], [308, 420], [370, 240], [500, 175], [628, 225], [692, 400], [690, 650], [745, 860]]);
+  const OPENING = wide([[370, 430], [375, 590], [430, 695], [505, 735], [580, 700], [635, 595], [638, 430], [590, 350], [505, 315], [420, 345], [370, 430]]);
+  const CLOTH = blob([...HOOD, [650, 880], [505, 890], [360, 880]]), SKIN = blob(OPENING.slice(0, -1));
+  const LINES = [0, 0.7].map((o) => brush(HOOD, 30, 2.9 + o) + brush(OPENING, 23, 1.4 + o));
+  // Hair down is wider than the hijab, so the head is 15% smaller and the shortcuts sit above the curls. The build does not use it yet.
+  const LOOSE = SCALE * 0.85, HEADS = { hijab: HEAD, official: [LOOSE, 0, 0, LOOSE, 240 - 505 * LOOSE, 484 - 915 * LOOSE] };
+  const RIM = 22; // the ivory line that keeps black hair off the black
   // Hats shrink the head towards the shoulders. Here the chin stays put instead, or the round edge would cut her mouth.
   // Tall things shrink a little more so they stay under the digits, and the cup's lean would push her onto a corner shortcut
   const SHRINK = { party: 0.91, cat: 0.92, umbrella: 0.95 }, CENTRED = ['coffee'];
   const CHIN = 735, fitted = (wear) => { const [k, dx] = WEAR.wear(wear, 0).fit, s = k * (SHRINK[wear] || 1); return [s, 0, 0, s, 505 * (1 - s) + (CENTRED.includes(wear) ? 0 : dx), CHIN * (1 - s)]; };
   // The two corner shortcuts: where their boxes sit on the watch
-  const SLOTS = [58, 330].map((x) => ({ x, y: 304, w: 92, h: 82 }));
+  const SLOTS = [58, 330].map((x) => ({ x, y: 304, w: 92, h: 82 })), LOOSE_SLOTS = [14, 370].map((x) => ({ x, y: 234, w: 92, h: 82 }));
 
   // Accessories made for a light page: a paper edge keeps their black lines visible, and the cup moves in from the round edge
   const NUDGE = { coffee: [-125, -420], party: [0, 24], cat: [0, 14] };
+  const LOOSE_NUDGE = { coffee: [-170, -330] };
   const edge = (paths) => paths.map((p) => ({ d: p.d, fill: IVORY, edge: 13 }));
   const poseOf = (id) => FACE.POSES[id] || FACE.EXTRAS[id];
 
@@ -45,31 +53,32 @@ const WATCH = (() => {
   ];
 
   // The marks beside her head float on black here, so their ink turns ivory
-  const floating = (mark, wear, take) => {
-    const { fit, mark: aside } = WEAR.wear(wear, take), k = FACE.marks(mark, take), high = k.at[1] < 400, [x, y] = high ? aside : [0, 0], lift = wear === 'party' ? -100 : 0; // clear of the right shortcut
-    return [{ m: times(times(HEAD, fitted(wear)), [1, 0, 0, 1, x, y + lift]), paths: [{ d: k.ink, fill: high ? IVORY : INK }, { d: k.drop, fill: '#6A9BCC' }].filter((p) => p.d) }];
+  const floating = (mark, wear, take, hair = 'hijab') => {
+    const { fit, mark: aside } = WEAR.wear(wear, take), k = FACE.marks(mark, take), high = k.at[1] < 400, [x, y] = high ? aside.map((v, i) => v + (hair === 'hijab' ? 0 : HAIR.build(hair).mark[i])) : [0, 0], lift = wear === 'party' ? -100 : 0; // clear of the right shortcut
+    return [{ m: times(times(HEADS[hair], fitted(wear)), [1, 0, 0, 1, x, y + lift]), paths: [{ d: k.ink, fill: high ? IVORY : INK }, { d: k.drop, fill: '#6A9BCC' }].filter((p) => p.d) }];
   };
   const markOf = (s, take) => s.wear === 'umbrella' ? [] : floating(s.look, s.wear, take); // the rain already fills that spot
 
   // Her head as groups of { m, paths }, back to front. pupils: 'with', 'without' or 'only'.
-  const head = (pose, { wear = null, take = 0, mark = null, props = [], pupils = 'with' } = {}) => {
-    const { layers, fit } = WEAR.wear(wear, take), m = times(HEAD, fitted(wear)), aloft = times(m, [1, 0, 0, 1, ...(NUDGE[wear] || [0, 0])]);
+  const head = (pose, { wear = null, take = 0, mark = null, props = [], pupils = 'with', hair = 'hijab' } = {}) => {
+    const down = hair === 'hijab' ? null : HAIR.build(hair, take), { layers, fit } = WEAR.wear(wear, take), m = times(HEADS[hair], fitted(wear)), aloft = times(m, [1, 0, 0, 1, ...((down && LOOSE_NUDGE[wear]) || NUDGE[wear] || [0, 0])]);
     const dots = pose.eyes.map(({ pupil: [x, y, r] }) => ({ d: disc(x, y, r, r * 1.15), fill: INK }));
     if (pupils === 'only') return [{ m, paths: dots.filter((p) => p.d) }];
     const f = FACE.draw(pupils === 'with' ? pose : { ...pose, eyes: pose.eyes.map((e) => ({ ...e, pupil: [e.pupil[0], e.pupil[1], 0] })) }, take);
     const groups = [
       { m: aloft, paths: [...edge(layers.back), ...layers.back] },
       { m, paths: [
-        { d: CLOTH, fill: CLAY }, { d: SKIN, fill: IVORY }, ...layers.mid, { d: f.hijab, fill: INK }, { d: f.cheeks, fill: f.cheekFill },
-        ...['nose', 'eyes', 'brows'].map((k) => ({ d: f[k], fill: INK })), { d: f.lips, fill: '#B8606A' }, { d: f.inner, fill: f.innerFill },
-        ...layers.skin, ...props
+        ...(hair === 'hijab' ? [{ d: CLOTH, fill: CLAY }, { d: SKIN, fill: IVORY }, ...layers.mid, { d: LINES[take ? 1 : 0], fill: INK }] : [...[down.rim.body, down.rim.head].map((d) => ({ d, fill: IVORY, edge: RIM })), ...down.back, ...down.body, ...down.under]),
+        { d: f.cheeks, fill: f.cheekFill },
+        ...['nose', 'eyes', 'brows'].map((k) => ({ d: f[k], fill: INK })), { d: f.lips, fill: CLAY }, { d: f.inner, fill: f.innerFill },
+        ...layers.skin, ...props, ...(down ? down.over : [])
       ] },
       { m: aloft, paths: [...edge(layers.front), ...layers.front] }
     ];
-    if (mark) groups.push(...floating(mark, wear, take));
+    if (mark) groups.push(...floating(mark, wear, take, hair));
     return groups.map((g) => ({ ...g, paths: g.paths.filter((p) => p.d) }));
   };
-  const stateHead = (s, take, pupils) => head(poseOf(s.look), { wear: s.wear, take, mark: s.wear === 'umbrella' ? null : s.look, pupils, props: s.sweat ? PLAYS.at('sweat', 2600, take).props : [] });
+  const stateHead = (s, take, pupils, hair) => head(poseOf(s.look), { wear: s.wear, take, mark: s.wear === 'umbrella' ? null : s.look, pupils, hair, props: s.sweat ? PLAYS.at('sweat', 2600, take).props : [] });
 
   // The eyes glance to each side for a few seconds a minute, and only when the mood leaves them free
   const roams = (s) => poseOf(s.look).eyes[0].pupil[2] > 6 && FACE.follow(s.look) > 0;
@@ -130,15 +139,16 @@ const WATCH = (() => {
   const colon = () => [{ m: [1, 0, 0, 1, 0, 0], paths: CLOCK.colon[1].map((y, i) => ({ d: brush([[239 + i, y - 2], [241, y + 3]], 13, 1 + i), fill: IVORY })) }];
 
   // Always on: her sleeping outline in dark clay, and thin digits
-  const outline = () => {
-    const pose = FACE.POSES.sleepy, f = FACE.draw(pose, 0), { HOOD, OPENING } = FACE.tools, w = (e) => ({ ...e, w: [9, 5] });
+  const outline = (hair = 'hijab') => {
+    const pose = FACE.POSES.sleepy, f = FACE.draw(pose, 0), w = (e) => ({ ...e, w: [9, 5] });
     const thin = FACE.draw({ ...pose, eyes: pose.eyes.map(w) }, 0), lips = pose.lips;
-    return [{ m: HEAD, paths: [brush(HOOD, 9, 2.9), brush(OPENING, 7, 1.4), f.nose, thin.eyes, ...pose.brows.map((b, i) => brush([...b.slice(0, 5)], 8, 3 + i)), brush([...lips, lips[0]], 5, 2)].map((d) => ({ d, fill: '#A65A41' })) }];
+    const around = hair === 'hijab' ? [brush(HOOD, 9, 2.9), brush(OPENING, 7, 1.4)] : HAIR.outline();
+    return [{ m: HEADS[hair], paths: [...around, f.nose, thin.eyes, ...pose.brows.map((b, i) => brush([...b.slice(0, 5)], 8, 3 + i)), brush([...lips, lips[0]], 5, 2)].map((d) => ({ d, fill: '#A65A41' })) }];
   };
 
   const black = (c) => c === '#141413' ? INK : c; // her ink is true black here, so those pixels stay off
   const stroked = (p) => `<path d="${p.d}" transform="matrix(${(p.m || [1, 0, 0, 1, 0, 0]).join(' ')})" fill="none" stroke="${p.fill}" stroke-width="${p.stroke}" stroke-linecap="round" stroke-linejoin="round"/>`;
   const svg = (groups, view = '0 0 480 480') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${view}">${groups.map((g) => `<g transform="matrix(${g.m.join(' ')})">${g.paths.map((p) => p.stroke ? stroked(p) : `<path d="${p.d}" fill="${black(p.fill)}"${p.edge ? ` stroke="${black(p.fill)}" stroke-width="${p.edge}" stroke-linejoin="round"` : ''}/>`).join('')}</g>`).join('')}</svg>`;
   const blinkOf = (s, amount) => FACE.blink(poseOf(s.look), amount);
-  return { STATES, stateHead, head, blinkOf, roams, GAZE, BLINK, eyeBox, reach, poke, digit, colon, tall, tallColon, TALLCLOCK, SLOTS, CLOCK, outline, svg, colors: { INK, IVORY, CLAY, STRAW } };
+  return { STATES, stateHead, head, blinkOf, roams, GAZE, BLINK, eyeBox, reach, poke, digit, colon, tall, tallColon, TALLCLOCK, SLOTS, LOOSE_SLOTS, CLOCK, outline, svg, colors: { INK, IVORY, CLAY, STRAW } };
 })();
