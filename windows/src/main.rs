@@ -7,6 +7,8 @@ mod mcp;
 #[cfg(windows)]
 mod music;
 mod puppet;
+#[cfg_attr(not(windows), allow(unused))]
+mod update;
 #[cfg(windows)]
 mod window;
 
@@ -15,8 +17,14 @@ fn main() {
         let _ = mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), show);
         return;
     }
+    // Asked of a new version before it takes over: can it run here and draw her?
+    if std::env::args().nth(1).as_deref() == Some("--check") {
+        let mut puppet = puppet::Puppet::new();
+        puppet.call("startAt", (0.0, 0.0));
+        std::process::exit(if puppet.redraw() && puppet.step(0.0, [0.0; 2], 0.0).is_some() { 0 } else { 1 });
+    }
     #[cfg(windows)]
-    window::run();
+    window::run(window::Seat::from_args(std::env::args().skip(1)));
     #[cfg(not(windows))]
     eprintln!("Farah's window only exists on Windows. Here you can run the tests.");
 }

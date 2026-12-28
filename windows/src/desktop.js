@@ -20,7 +20,7 @@ function paint() {
 
 // ---------- What she says here: the window measures the words and draws the balloon ----------
 let speech = { line: '', until: 0 }, saidAt = 0, balloonKey = '', forPage = '';
-const mayTalk = () => onScreen() && (!alive() || voice.news.bubbles !== false);
+const mayTalk = () => onScreen() && allows('bubbles');
 const spokeAt = () => saidAt, noteSpoke = (at) => { saidAt = at; };
 function say(line, ms = SPEAK_MS) { lastLine = line; speech = { line, until: clock + ms }; }
 function hush() { speech.until = 0; }
@@ -40,7 +40,7 @@ const LONG_SIT = 3 * 60 * 60 * 1000, BREAK_MS = 10 * 60 * 1000, NAG_EVERY = 12 *
 let notices = 0, calls = 0, callAt = 0, leaps = 0, called = false;
 let satAt = Date.now(), naggedAt = -Infinity, track = '';
 function setNotices(n) {
-  if (n > notices) { calls = CALLS; callAt = clock + 800; } // after the face of the new mood
+  if (n > notices && allows('skips')) { calls = CALLS; callAt = clock + 800; } // after the face of the new mood
   notices = n;
   paint();
 }
@@ -55,7 +55,7 @@ function leap(side) {
 function setMusic(title, artist) {
   music = title != null;
   const now = JSON.stringify([title, artist]);
-  if (music && now !== track) {
+  if (music && allows('music') && now !== track) {
     const short = (text) => (text.length > 40 ? text.slice(0, 38).trimEnd() + '...' : text);
     maySay('music', { title: short(title), artist: short(artist) });
   }
@@ -72,7 +72,7 @@ function beUseful(idleMs) {
     callAt = clock + CALL_EVERY;
   }
   if (idle?.id === 'call' && !grab && body.mode === 'rest' && idle.ms >= LEAPS[leaps]) leap(leaps++ % 2 ? 1 : -1);
-  if (now - satAt > LONG_SIT && (hour >= 22 || hour < 5) && now - naggedAt > NAG_EVERY && !covered && lastMood !== 'concerned') {
+  if (allows('dinner') && now - satAt > LONG_SIT && (hour >= 22 || hour < 5) && now - naggedAt > NAG_EVERY && !covered && lastMood !== 'concerned') {
     naggedAt = now;
     if (out) { if (mayTalk()) say(lineFor('dinner'), 8000); }
     else forPage = lineFor('dinner');
@@ -131,6 +131,14 @@ function hear(text) {
   }
   update();
 }
+// The settings that the panel in the browser sent
+function setSettings(text) {
+  settings = JSON.parse(text);
+  if (!allows('skips')) calls = 0;
+  if (!allows('bubbles')) hush();
+  update();
+  paint();
+}
 function update() {
   const news = alive() ? voice.news : {};
   mood = news.mood || 'neutral';
@@ -138,7 +146,7 @@ function update() {
   lastMood = news.lastMood || mood;
   working = !!news.since;
   streamStart = news.since || 0;
-  setLook(news.wear === undefined ? pickFor(new Date(), 0, null) : news.wear);
+  setLook(news.wear === undefined ? pickFor(new Date(), null) : news.wear);
 }
 
 // ---------- One step, called by the window ----------

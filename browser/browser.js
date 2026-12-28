@@ -7,9 +7,24 @@ const SEL = {
   composer: '[contenteditable="true"][aria-label*="prompt"], [contenteditable="true"][role="textbox"], [contenteditable="true"].ProseMirror',
   streaming: 'button[aria-label="Stop response"], [data-is-streaming="true"]',
   sent: '[data-testid="user-message"]',
-  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble',
+  notReply: '[contenteditable]:not([contenteditable="false"]), textarea, pre, code, script, style, #farah-face, #farah-bubble, #farah-panel',
   homeLink: 'a[href="/new"], a[href="/"]'
 };
+
+// ---------- Settings: kept by Tampermonkey, the same for every tab ----------
+// Up to 0.24 there was one value for each
+const OLD_SETTINGS = {
+  off: [['shown', !GM_getValue('hidden', false)], ['bubbles', GM_getValue('bubbles', true)], ['follow', GM_getValue('follow', true)]].filter(([, on]) => !on).map(([id]) => id),
+  birthday: GM_getValue('birthday', 0), at: 0
+};
+const readSettings = () => { settings = GM_getValue('settings', OLD_SETTINGS); };
+readSettings();
+function keepSettings(next) {
+  settings = next;
+  GM_setValue('settings', settings);
+  if (!allows('bubbles')) hush();
+  update();
+}
 
 // ---------- Widget ----------
 const SVG = 'http://www.w3.org/2000/svg';
@@ -47,13 +62,14 @@ function drawBody() {
   host.style.transform = `translate(${still ? Math.round(x) : x.toFixed(2)}px, ${still ? Math.round(y) : y.toFixed(2)}px)`
     + (still ? '' : ` rotate(${tilt.toFixed(2)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`);
   placeBubble();
+  placePanel();
 }
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const onScreen = () => !document.hidden && host.style.display !== 'none';
 const describe = () => svg.setAttribute('aria-label', `${NAME}, ${turn.away ? 'back turned' : 'mood: ' + shown.replace('_', ' ')}${worn.now ? ', wearing: ' + worn.now : ''}`);
 
 // ---------- Speech bubble: a short line, rarely ----------
-let bubbles = GM_getValue('bubbles', true), hushTimer = 0;
+let hushTimer = 0;
 const bubble = document.createElement('div'), balloon = document.createElement('div'), words = document.createElement('span');
 bubble.id = 'farah-bubble';
 bubble.lang = 'pt-BR';
@@ -67,10 +83,11 @@ balloon.append(words);
 bubble.append(balloon);
 document.body.append(bubble);
 let speaking = false, drawn = '';
-// The page's own serif, under whatever name the site registers it
-function serif() {
-  const own = [...document.fonts].map((f) => f.family.replace(/["']/g, '')).find((name) => /anthropic[\s_-]*serif/i.test(name) && !/fallback/i.test(name));
-  return `${own ? `"${own}", ` : ''}"Anthropic Serif", Georgia, "Times New Roman", serif`;
+// The page's own Anthropic Serif or Sans, under whatever name the site registers it
+function pageFont(kind) {
+  const like = new RegExp(`anthropic[\\s_-]*${kind}`, 'i');
+  const own = [...document.fonts].map((f) => f.family.replace(/["']/g, '')).find((name) => like.test(name) && !/fallback/i.test(name));
+  return `${own ? `"${own}", ` : ''}"Anthropic ${kind}", ${kind === 'Serif' ? 'Georgia, "Times New Roman", serif' : '"Segoe UI", Helvetica, Arial, sans-serif'}`;
 }
 // Above her, or below when there is no room, and always inside the window. The tail keeps pointing at her.
 function placeBubble() {
@@ -100,7 +117,7 @@ function hush() {
 }
 function say(line) {
   words.textContent = lastLine = line;
-  words.style.fontFamily = serif();
+  words.style.fontFamily = pageFont('Serif');
   speaking = true;
   bubble.style.opacity = '1';
   fitWords();
@@ -111,13 +128,12 @@ function say(line) {
   hushTimer = setTimeout(hush, SPEAK_MS);
 }
 // The last time she spoke is shared by every tab
-const mayTalk = () => bubbles && !hidden && !link.out && !document.hidden;
+const mayTalk = () => allows('bubbles') && allows('shown') && !link.out && !document.hidden && !panel.open;
 const spokeAt = () => GM_getValue('spokeAt', 0), noteSpoke = (at) => GM_setValue('spokeAt', at);
 
 // ---------- Position: beside the composer when there is room, perched on top of it when there is not ----------
 // Set by dragging, measured from the composer's top right corner. A side panel, such as a thread, has its own.
 const offsets = { offset: GM_getValue('offset', null), offsetSide: GM_getValue('offsetSide', null) };
-let hidden = GM_getValue('hidden', false);
 
 // ---------- Eyes: the mouse and the caret. This part only reads positions. ----------
 addEventListener('pointermove', (e) => {
@@ -202,9 +218,11 @@ function composerBox() {
 const bounds = () => [innerWidth, innerHeight].map((size) => [4, Math.max(4, size - SIZE - 4)]); // keeps her inside the window
 function place() {
   if (body.mode !== 'rest') return;
-  const found = hidden || link.out ? null : composerBox(), appearing = host.style.display === 'none';
+  // With the settings open she is there to point at, only faded when she is hidden or on the desktop
+  const gone = !allows('shown') || link.out, found = gone && !panel.open ? null : composerBox(), appearing = host.style.display === 'none';
   host.style.display = found ? 'block' : 'none';
-  if (!found) return hush();
+  host.style.opacity = gone ? '0.35' : '';
+  if (!found) { placePanel(); return hush(); }
   const { box, column } = found, room = (column ? column.right : innerWidth) - box.right;
   const offset = offsets[offsetKey()];
   let x, y;
@@ -214,6 +232,7 @@ function place() {
   body.goal = [x, y].map((v, i) => Math.round(within(v, bounds()[i])));
   if (appearing) settle();
   else wake();
+  placePanel();
 }
 function keepPlace([x, y]) {
   // Dropped or thrown into another pane, she moves in there
@@ -241,7 +260,7 @@ function readDraft() {
   const loud = letters.length >= 12 && capitals / letters.length > 0.85, fresh = now - typedAt < 1500;
   const shouted = loud && !draft.loud && fresh;
   draft.loud = loud;
-  if (turn.away || lastMood === 'concerned') return;
+  if (turn.away || lastMood === 'concerned' || !allows('typing')) return;
   if (!text && before >= 20 && erased) { react('skeptical', 2800); maySay('erased'); }
   else if (shouted) { react('startled', 2000); maySay('shouting'); }
   else if (text.length > LONG_DRAFT && fresh && reaction.until < Date.now() + 1000) react('focused', READ_MS);
@@ -267,6 +286,11 @@ host.addEventListener('pointermove', (e) => {
   holding();
 });
 for (const type of ['pointerup', 'pointercancel']) host.addEventListener(type, () => { letGo(type === 'pointerup'); holding(); });
+host.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (panel.open) closePanel();
+  else openPanel();
+});
 
 // Islamic month and day, from the browser's own Umm al-Qura calendar. Local moon sighting can differ by a day.
 const HIJRI = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura', { month: 'numeric', day: 'numeric' });
@@ -279,7 +303,7 @@ const hijri = (day) => {
 // ---------- Weather: off until a city is set. Data by Open-Meteo.com (CC BY 4.0). ----------
 const SKY_MS = 30 * 60 * 1000, SKY_RETRY_MS = 10 * 60 * 1000, SKY_STALE_MS = 2 * 60 * 60 * 1000;
 let city = GM_getValue('city', null); // { name, lat, lon }, rounded to about 10 km
-let birthday = GM_getValue('birthday', 0), skyAsked = 0;
+let skyAsked = 0;
 
 const getJson = (url) => new Promise((resolve, reject) => GM_xmlhttpRequest({
   method: 'GET', url, anonymous: true, timeout: 15000,
@@ -297,9 +321,9 @@ function skyFor({ temperature_2m: temp, weather_code: code, wind_gusts_10m: gust
 }
 // The last answer is stored, so every tab and reload shares one request
 function sky() {
-  if (!city) return null;
+  if (!city || !allows('weather')) return null;
   const saved = GM_getValue('sky', null), age = saved && saved.city === city.name ? Date.now() - saved.at : Infinity;
-  if (age > SKY_MS && Date.now() - skyAsked > SKY_RETRY_MS && !document.hidden && !hidden) {
+  if (age > SKY_MS && Date.now() - skyAsked > SKY_RETRY_MS && !document.hidden && allows('shown')) {
     skyAsked = Date.now();
     const asked = city;
     getJson(`https://api.open-meteo.com/v1/forecast?latitude=${asked.lat}&longitude=${asked.lon}&current=temperature_2m,weather_code,wind_gusts_10m`)
@@ -308,30 +332,15 @@ function sky() {
   }
   return age < SKY_STALE_MS ? saved.id : null;
 }
-async function askCity() {
-  const typed = prompt('City for the weather accessories. Leave it empty to turn them off.\nThe city goes to Open-Meteo.com, which gives the forecast.', city ? city.name : '');
-  if (typed === null) return;
-  if (!typed.trim()) { GM_setValue('city', city = null); GM_setValue('sky', null); update(); return; }
-  try {
-    const { results = [] } = await getJson(`https://geocoding-api.open-meteo.com/v1/search?count=5&name=${encodeURIComponent(typed.trim())}`);
-    if (!results.length) { alert(`Open-Meteo does not know "${typed.trim()}". Try only the city name.`); return; }
-    const names = results.map((p) => [p.name, p.admin1, p.country].filter(Boolean).join(', '));
-    const n = results.length === 1 ? 1 : Number(prompt('Which one?\n' + names.map((name, i) => `${i + 1}. ${name}`).join('\n'), '1'));
-    const place = results[n - 1];
-    if (!place) return;
-    GM_setValue('city', city = { name: names[n - 1], lat: Number(place.latitude.toFixed(1)), lon: Number(place.longitude.toFixed(1)) });
-    skyAsked = 0;
-    update();
-  } catch (e) { alert(`Could not reach Open-Meteo (${e.message}). Nothing was changed.`); }
+// Places with that name, as { name, lat, lon }
+async function findCities(typed) {
+  const { results = [] } = await getJson(`https://geocoding-api.open-meteo.com/v1/search?count=5&name=${encodeURIComponent(typed)}`);
+  return results.map((p) => ({ name: [p.name, p.admin1, p.country].filter(Boolean).join(', '), lat: Number(p.latitude.toFixed(1)), lon: Number(p.longitude.toFixed(1)) }));
 }
-function askBirthday() {
-  const now = birthday ? `${String(Math.floor(birthday / 100)).padStart(2, '0')}-${String(birthday % 100).padStart(2, '0')}` : '';
-  const typed = prompt('Your birthday as MM-DD, for the party hat. Leave it empty to forget it. It stays in this browser.', now);
-  if (typed === null) return;
-  const m = typed.trim().match(/^(\d{1,2})-(\d{1,2})$/), month = m ? Number(m[1]) : 0, day = m ? Number(m[2]) : 0;
-  const real = month >= 1 && month <= 12 && day >= 1 && day <= new Date(2024, month, 0).getDate();
-  if (typed.trim() && !real) { alert('That is not a date like 03-20. Nothing was changed.'); return; }
-  GM_setValue('birthday', birthday = real ? month * 100 + day : 0);
+function setCity(place) {
+  GM_setValue('city', city = place);
+  GM_setValue('sky', null);
+  skyAsked = 0;
   update();
 }
 
@@ -507,6 +516,7 @@ function watch(key, area, now) {
   watched.set(key, w);
 }
 function update() {
+  readSettings(); // another tab may have changed them
   const now = Date.now(), all = composers(), input = currentComposer(all);
   readTags(isStreaming());
   for (const el of all) watch(el, areaOf(el, all), now);
@@ -517,12 +527,13 @@ function update() {
   const { tagEl } = seen;
   tagged = !!tagEl;
   mood = tagged ? tagEl.dataset.farahMood : 'neutral';
-  const dressed = pickFor(new Date(), birthday, sky());
+  const dressed = pickFor(new Date(), sky());
   setLook(dressed);
   tellApp(dressed);
   listen();
   rename();
   place();
+  refreshPanel();
 }
 let queued = false;
 let ranAt = 0;
@@ -536,27 +547,3 @@ new MutationObserver(() => {
 addEventListener('resize', place);
 setInterval(tick, 33);
 setInterval(update, 1000); // layout shifts and timers that change no nodes
-
-GM_registerMenuCommand('Show or hide the face', () => { GM_setValue('hidden', hidden = !hidden); place(); });
-GM_registerMenuCommand('Turn the speech bubble on or off', () => { GM_setValue('bubbles', bubbles = !bubbles); if (!bubbles) hush(); });
-GM_registerMenuCommand('Reset position', () => { for (const key in offsets) GM_setValue(key, offsets[key] = null); place(); });
-GM_registerMenuCommand('Copy diagnostics', () => GM_setClipboard(diagnostics()));
-GM_registerMenuCommand('Preview next mood', () => {
-  const ids = Object.keys(FACE.POSES);
-  preview = ids[ids.indexOf(preview) + 1] || null;
-  update();
-});
-
-GM_registerMenuCommand('Preview next accessory', () => {
-  tryOn = WEAR.ids[WEAR.ids.indexOf(tryOn) + 1] || null;
-  update();
-});
-GM_registerMenuCommand('Set your birthday', askBirthday);
-GM_registerMenuCommand('Set city for the weather (data by Open-Meteo.com)', askCity);
-GM_registerMenuCommand('Preview next line', () => {
-  const all = Object.values(LINES).flat().filter((line) => !line.includes('{'));
-  say(all[(all.indexOf(lastLine) + 1) % all.length]);
-});
-for (const kind of ['idle', 'effort']) {
-  GM_registerMenuCommand('Preview next ' + kind, () => startIdle(kind, PLAYS[kind][(PLAYS[kind].indexOf(played[kind]) + 1) % PLAYS[kind].length]));
-}

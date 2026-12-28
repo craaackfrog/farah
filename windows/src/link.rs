@@ -2,6 +2,7 @@
 //! Web pages can reach a local port too, so every request must carry the key, which a page can neither read nor send:
 //! a custom header makes the browser ask first, and this server never says yes.
 
+use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ pub const PORT: u16 = 32724; // FARAH on a phone keypad
 const MOST: usize = 16 * 1024; // bytes in the head or the body of a request
 const CROWD: usize = 32; // open connections
 const HOLD: Duration = Duration::from_secs(25);
+const PANEL_WAITS: Duration = Duration::from_secs(60); // for a page that still has to load
 
 #[derive(Default)]
 pub struct State {
@@ -29,7 +31,39 @@ pub struct State {
     /// Where she enters the page, as JSON, for the tabs that hear of it right away.
     pub entry: Option<(Instant, String)>,
     pub listeners: usize,
+    /// What was turned off in the panel, as the browser last sent it.
+    pub settings: Settings,
+    /// Since when the panel should open in the page that asks next.
+    panel: Option<Instant>,
     pub news: Vec<(&'static str, String)>,
+}
+
+/// The settings of art/puppet.js. The app never changes them, only keeps the newest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    off: Vec<String>,
+    birthday: u32,
+    at: u64,
+}
+
+impl Settings {
+    pub fn load(folder: &Path) -> Self {
+        std::fs::read_to_string(folder.join("settings.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, folder: &Path) -> std::io::Result<()> {
+        std::fs::write(folder.join("settings.json"), self.to_json())
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("plain fields")
+    }
+}
+
+impl State {
+    fn wants_panel(&self) -> bool {
+        self.panel.is_some_and(|at| at.elapsed() < PANEL_WAITS)
+    }
 }
 
 struct Notice {
@@ -91,6 +125,17 @@ impl Link {
     pub fn say_in_page(&self, line: String) {
         self.state.lock().unwrap().say = Some(line);
         self.changed.notify_all();
+    }
+
+    /// Asks the next page that listens to open the settings.
+    pub fn ask_panel(&self) {
+        self.state.lock().unwrap().panel = Some(Instant::now());
+        self.changed.notify_all();
+    }
+
+    /// Whether no page has opened them yet.
+    pub fn panel_waits(&self) -> bool {
+        self.state.lock().unwrap().wants_panel()
     }
 
     /// How many replies wait. A tab that stopped asking was closed.
@@ -169,6 +214,20 @@ impl Link {
                 self.tell("follow", body);
                 (200, "{}".into())
             }
+            "/settings" => {
+                let Ok(theirs) = serde_json::from_str::<Settings>(&body) else { return (400, String::new()) };
+                let mut state = self.state.lock().unwrap();
+                let newer = theirs.at > state.settings.at;
+                if newer {
+                    state.settings = theirs;
+                }
+                let ours = state.settings.to_json();
+                drop(state);
+                if newer {
+                    self.tell("settings", ours.clone());
+                }
+                (200, ours)
+            }
             "/notice" => (200, self.hold_notice(tab(&body), stream)),
             "/wait/in" => (200, self.hold(false, json(&body)["music"] == true, stream)),
             "/wait/out" => (200, self.hold(true, json(&body)["music"] == true, stream)),
@@ -216,13 +275,18 @@ impl Link {
         let end = Instant::now() + HOLD;
         let mut state = self.state.lock().unwrap();
         state.listeners += 1;
-        while state.out == believed && state.music == music && (state.out || state.say.is_none()) && Instant::now() < end && is_open(stream) {
+        while state.out == believed && state.music == music && (state.out || state.say.is_none()) && !state.wants_panel() && Instant::now() < end && is_open(stream) {
             state = self.changed.wait_timeout(state, Duration::from_millis(300)).unwrap().0;
         }
         state.listeners -= 1;
         let say = if state.out { None } else { state.say.take() };
+        // A page that is gone can't open it
+        let panel = state.wants_panel() && is_open(stream);
+        if panel {
+            state.panel = None;
+        }
         let entry = state.entry.as_ref().filter(|(at, _)| state.out != believed && at.elapsed() < Duration::from_secs(2));
-        format!(r#"{{"out":{},"at":{},"music":{},"say":{}}}"#, state.out, entry.map_or("null", |(_, e)| e), state.music, serde_json::json!(say))
+        format!(r#"{{"out":{},"at":{},"music":{},"say":{},"panel":{panel}}}"#, state.out, entry.map_or("null", |(_, e)| e), state.music, serde_json::json!(say))
     }
 }
 
@@ -370,7 +434,7 @@ mod tests {
         assert!(!post(p, KEY, "/out", "{}").unwrap(), "a second window can't throw her too");
         assert_eq!(link.state.lock().unwrap().news, [("out", r#"{"x":1}"#.to_owned())]);
         let ask = |path: &str| send(p, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\n\r\n"));
-        assert!(ask("/wait/in").ends_with(r#"{"out":true,"at":null,"music":false,"say":null}"#));
+        assert!(ask("/wait/in").ends_with(r#"{"out":true,"at":null,"music":false,"say":null,"panel":false}"#));
         let home = link.clone();
         std::thread::spawn(move || {
             while home.state.lock().unwrap().listeners == 0 {
@@ -378,8 +442,41 @@ mod tests {
             }
             home.set_out(false, Some(r#"{"x":5}"#.into()));
         });
-        assert!(ask("/wait/out").ends_with(r#"{"out":false,"at":{"x":5},"music":false,"say":null}"#));
+        assert!(ask("/wait/out").ends_with(r#"{"out":false,"at":{"x":5},"music":false,"say":null,"panel":false}"#));
         assert_eq!(link.state.lock().unwrap().listeners, 0);
+    }
+
+    #[test]
+    fn the_newest_settings_win() {
+        let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
+        let p = link.port;
+        let send = move |body: &str| send(p, &format!("POST /settings HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        let new = r#"{"off":["weather"],"birthday":320,"at":5}"#;
+        assert!(send(new).ends_with(new));
+        assert!(send(r#"{"off":[],"birthday":0,"at":0}"#).ends_with(new), "a browser that knows less learns them");
+        assert!(send(r#"{"off":"all"}"#).starts_with("HTTP/1.1 400"));
+        assert_eq!(link.state.lock().unwrap().news, [("settings", new.to_owned())]);
+
+        let folder = std::env::temp_dir().join(format!("farah-settings-{}", std::process::id()));
+        assert_eq!(Settings::load(&folder), Settings::default());
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = link.state.lock().unwrap().settings.clone();
+        settings.save(&folder).unwrap();
+        assert_eq!(Settings::load(&folder), settings);
+        std::fs::write(folder.join("settings.json"), "{").unwrap();
+        assert_eq!(Settings::load(&folder), Settings::default());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn one_page_opens_the_panel() {
+        let link = Link::open(KEY.into(), 0, false, Box::new(|| {})).unwrap();
+        let p = link.port;
+        let ask = move || send(p, &format!("POST /wait/in HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Farah-Key: {KEY}\r\n\r\n"));
+        link.ask_panel();
+        assert!(link.panel_waits());
+        assert!(ask().ends_with(r#""panel":true}"#));
+        assert!(!link.panel_waits());
     }
 
     #[test]

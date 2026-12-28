@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 const at = (path) => new URL(path, import.meta.url);
 const read = (path) => readFileSync(at(path), 'utf8');
 const version = read('../windows/Cargo.toml').match(/^version = "(.+)"$/m)[1];
-const script = ['header.js', '../art/face.js', '../art/puppet.js', 'browser.js', 'link.js', 'start.js'].map(read).join('\n').replaceAll('{{VERSION}}', version) + '})();\n';
+const script = ['header.js', '../art/face.js', '../art/puppet.js', 'browser.js', 'link.js', 'panel.js', 'start.js'].map(read).join('\n').replaceAll('{{VERSION}}', version) + '})();\n';
 
 for (const file of readdirSync(at('.'))) if (/^farah\.\d.*\.user\.js$/.test(file)) rmSync(at(file));
 writeFileSync(at(`farah.${version}.user.js`), script);

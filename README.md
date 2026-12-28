@@ -4,17 +4,22 @@ A userscript that puts an animated, brush-drawn face beside the claude.ai compos
 
 ## Install
 
-Open [farah.user.js](https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js) with Tampermonkey installed and confirm. From 0.16.0 on, Tampermonkey updates the script from that same address. The settings are in the Tampermonkey menu.
+Open [farah.user.js](https://raw.githubusercontent.com/craaackfrog/farah/main/farah.user.js) with Tampermonkey installed and confirm. From 0.16.0 on, Tampermonkey updates the script from that same address. 
+## Settings
+
+Right-click her, in the page or on the desktop, or choose "Settings" in the Tampermonkey menu. The panel turns off the weather, the times of day or the special dates, or a single accessory, and each of her habits. Pointing at an accessory makes her try it on. The city for the weather goes to Open-Meteo.com, which gives the forecast.
+
+There is one panel, in the page. The Windows app keeps a copy of what it says in `.farah` in your user folder, so the settings also hold with the browser closed. When the copies differ, the newest one wins. Only the weather needs the browser, because the script is what asks for it.
 
 The mood comes from a last line such as `[mood: smirk]` in each reply, which the script reads and hides. Claude has to be told to write it.
 
 ## The Windows app
 
-`farah.[version].exe` puts her on the desktop: no installer, one window with no web page inside. She starts above the clock, and right-clicking her or her icon by the clock opens the menu. It is not signed, so Windows warns the first time.
+`farah.exe`, from [Releases](https://github.com/craaackfrog/farah/releases/latest), puts her on the desktop: no installer, one window with no web page inside. She starts above the clock, and right-clicking her or her icon by the clock opens the menu. It is not signed, so Windows warns the first time.
 
-**With the browser.** Choose "Copy link code" in her menu, then "Link the Windows app" in the Tampermonkey menu and paste it. From then on she is in one place at a time. Throw her hard at an edge of the page and she lands on the desktop. Throw her hard over the browser and she goes back in. While she is out she still follows the mood of the replies.
+**With the browser.** Choose "Copy link code" in her menu, then paste it under "Desktop" in the settings. From then on she is in one place at a time. Throw her hard at an edge of the page and she lands on the desktop. Throw her hard over the browser and she goes back in. While she is out she still follows the mood of the replies.
 
-She also comes along by herself when you go to another tab or window, and goes back when you return to claude.ai. If you threw her out by hand, she stays out until you throw her back. "Follow me to other tabs and windows" in the Tampermonkey menu turns this off.
+She also comes along by herself when you go to another tab or window, and goes back when you return to claude.ai. If you threw her out by hand, she stays out until you throw her back. "Follow me to other windows" in the settings turns this off.
 
 **What she does on the desktop**
 
@@ -23,9 +28,11 @@ She also comes along by herself when you go to another tab or window, and goes b
 - After three hours without a ten-minute break, late at night, she asks about dinner. Once a night.
 - She steps aside while something fills her screen, such as a film, a game or a presentation.
 
+**Updates.** A minute after she opens, and then twice a day, the app asks GitHub for the latest release. A newer one is downloaded beside the running file, compared with the size and the SHA-256 that GitHub gives, and tried out. It takes over once nobody has touched the computer for five minutes, or right away from her menu, and she comes back in the same place. The file keeps the name and the folder you gave it. A version that does not start is thrown away. Nothing but the request itself goes to GitHub.
+
 **With the Claude app for Windows.** Open `farah.[version].mcpb` with it. That adds a tool, `set_mood`, which Claude calls to change her face.
 
-The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret, the size of the page and whether a reply is ready, never the conversation. The code is kept in `.farah` in your user folder.
+The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret, the size of the page, whether a reply is ready and the settings, which include your birthday if you gave it, never the conversation. The code is kept in `.farah` in your user folder.
 
 ## The watch face
 
@@ -47,7 +54,7 @@ One folder for each place she lives in, and one for what they share.
 | `art/` | Her drawing (`face.js`), how she moves (`puppet.js`) and the icons. Every platform reads from here and none keeps a copy, so a change to her face reaches all of them. |
 | `browser/` | What she needs on claude.ai, and the current `farah.[version].user.js`. `node browser/build.mjs` joins it with `art/` into the script. |
 | `watch/` | The Wear OS face, described above. `watch/build.mjs` builds the `.apk`. |
-| `windows/` | The Windows app, in Rust. `cargo test` in there runs on any system, and `windows/pack.sh dist` builds the `.exe` and the `.mcpb`. |
+| `windows/` | The Windows app, in Rust. `cargo test` in there runs on any system, and `windows/pack.sh dist` builds the `.exe` and the `.mcpb`. To try an update without releasing one, build with `--features try-updates`, which looks for it on this computer. |
 
 A new platform gets its own folder beside these, with its own build. `android/` is the name set aside for the next one. A platform folder may use `art/`, never another platform's code.
 

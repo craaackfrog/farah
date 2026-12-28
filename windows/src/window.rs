@@ -1,14 +1,15 @@
 //! Her window: borderless, see-through, above the others, and never taking the keyboard. Plus the icon by the clock.
 
-use crate::link::{self, Link};
+use crate::link::{self, Link, Settings};
 use crate::music::{self, Track};
 use crate::puppet::{EDGE, Puppet, ROOM, SIZE};
+use crate::update;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::*, Gdi::*};
@@ -24,6 +25,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TRAY: u32 = WM_APP + 1;
 const NEWS: u32 = WM_APP + 2;
+const CLAUDE: &str = "https://claude.ai/new";
+const QUIET_MS: u32 = if cfg!(feature = "try-updates") { 3000 } else { 5 * 60 * 1000 }; // nobody is here to see the update
 const UNICODE_TEXT: u32 = 13;
 const PAD: [f64; 2] = [18.0, 11.0]; // from the box of the balloon to its text
 
@@ -115,6 +118,21 @@ fn frame_of(window: HWND) -> Option<RECT> {
     }
 }
 
+/// Where the version before an update left her: `--updated x y out follows`.
+pub struct Seat {
+    pos: [f64; 2],
+    out: bool,
+    follows: bool,
+}
+
+impl Seat {
+    pub fn from_args(args: impl Iterator<Item = String>) -> Option<Self> {
+        let args: Vec<_> = args.collect();
+        let [flag, x, y, out, follows] = &args[..] else { return None };
+        (flag == "--updated").then_some(Self { pos: [x.parse().ok()?, y.parse().ok()?], out: out == "true", follows: follows == "true" })
+    }
+}
+
 struct App {
     window: HWND,
     balloon: HWND,
@@ -138,11 +156,15 @@ struct App {
     start: Instant,
     looked: Instant,
     follow: bool,
+    /// When to open claude.ai for the settings, if no page has shown them by then.
+    panel_due: Option<Instant>,
+    /// The version that waits beside this one, ready to take over.
+    update: Arc<Mutex<Option<String>>>,
     /// Since when no page shows her, while she is in the browser.
     lost: Option<Instant>,
 }
 
-pub fn run() {
+pub fn run(seat: Option<Seat>) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let key = match link::key(&link::folder()) {
@@ -153,7 +175,15 @@ pub fn run() {
         let wake = Box::new(move || {
             PostThreadMessageW(thread, NEWS, 0, 0);
         });
-        let Ok(link) = Link::open(key.clone(), link::PORT, true, wake) else {
+        let out = seat.as_ref().is_none_or(|s| s.out);
+        if seat.is_some() {
+            // The version before is still closing
+            let end = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < end && std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, link::PORT)).is_err() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let Ok(link) = Link::open(key.clone(), link::PORT, out, wake) else {
             return complain(&format!("Farah is already open: look for her by the clock. If she is not there, another program is using port {}.", link::PORT));
         };
 
@@ -194,13 +224,23 @@ pub fn run() {
             start: now,
             looked: now,
             follow: false,
+            update: std::env::current_exe().map(update::watch).unwrap_or_default(),
+            panel_due: None,
             lost: None,
         };
+        let settings = Settings::load(&link::folder());
+        app.puppet.call("setSettings", (settings.to_json(),));
+        app.link.state.lock().unwrap().settings = settings;
         app.look_around();
         // She starts above the clock
         let mut work: RECT = zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
         app.puppet.call("startAt", (work.right as f64 / app.scale - SIZE - 24.0, work.bottom as f64 / app.scale - SIZE - 16.0));
+        if let Some(seat) = seat {
+            app.puppet.call("startAt", (seat.pos[0], seat.pos[1]));
+            app.puppet.call("setOut", (seat.out,));
+            app.link.state.lock().unwrap().follows = seat.follows;
+        }
         app.puppet.redraw();
         app.icon = icon(&app.puppet.render(32.0 * app.scale / SIZE, [0.0, 1.0, 1.0], SIZE));
         app.tray(NIM_ADD);
@@ -238,6 +278,9 @@ impl App {
             }
             if self.looked.elapsed().as_millis() > 1000 {
                 self.look_around();
+                if self.update.lock().unwrap().is_some() && idle_ms() > QUIET_MS && self.take_over() {
+                    return;
+                }
             }
             let moving = self.step();
             self.speak();
@@ -280,6 +323,13 @@ impl App {
     }
 
     fn hear(&mut self, kind: &str, body: &str) {
+        if kind == "settings" {
+            let settings = self.link.state.lock().unwrap().settings.clone();
+            if let Err(e) = settings.save(&link::folder()) {
+                eprintln!("settings: {e}"); // they still hold until she quits
+            }
+            return self.puppet.call("setSettings", (body,));
+        }
         let Ok(news) = serde_json::from_str::<serde_json::Value>(body) else { return };
         let number = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
         let view = &news["view"];
@@ -352,6 +402,9 @@ impl App {
             self.link.say_in_page(line);
         }
         self.check_browser();
+        if self.panel_due.take_if(|due| Instant::now() > *due).is_some() && self.link.panel_waits() {
+            open(CLAUDE);
+        }
         let mut screens: Vec<String> = Vec::new();
         unsafe {
             EnumDisplayMonitors(null_mut(), null(), Some(note_screen), (&raw mut screens) as LPARAM);
@@ -376,12 +429,8 @@ impl App {
 
     /// Moves her one step along and shows it. Returns whether she is in motion.
     fn step(&mut self) -> bool {
-        let idle = unsafe {
-            let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-            if GetLastInputInfo(&mut last) == 0 { 0 } else { GetTickCount().wrapping_sub(last.dwTime) }
-        };
         let now = self.start.elapsed().as_secs_f64() * 1000.0;
-        let Some(step) = self.puppet.step(now, self.cursor(), f64::from(idle)) else { return false };
+        let Some(step) = self.puppet.step(now, self.cursor(), f64::from(idle_ms())) else { return false };
         if !step.visible {
             if self.shown {
                 unsafe { ShowWindow(self.window, SW_HIDE) };
@@ -479,6 +528,25 @@ impl App {
 
     /// Brings the browser forward and asks the tab with the oldest reply to show itself.
     fn go_to_reply(&mut self) {
+        self.show_browser();
+        self.link.answer_notice();
+    }
+
+    /// The settings are a panel in the page, so she goes there to show them.
+    fn open_settings(&mut self) {
+        if self.link.state.lock().unwrap().out {
+            self.go_home(None);
+        }
+        self.link.ask_panel();
+        if self.show_browser() {
+            self.panel_due = Some(Instant::now() + Duration::from_millis(2500)); // another tab may be in front
+        } else {
+            open(CLAUDE);
+        }
+    }
+
+    /// Brings the browser she came from forward. Returns false when it is gone.
+    fn show_browser(&self) -> bool {
         unsafe {
             AllowSetForegroundWindow(ASFW_ANY);
             if let Some(home) = self.home.as_ref().filter(|h| IsWindow(h.window) != 0) {
@@ -486,9 +554,10 @@ impl App {
                     ShowWindow(home.window, SW_RESTORE);
                 }
                 SetForegroundWindow(home.window);
+                return true;
             }
         }
-        self.link.answer_notice();
+        false
     }
 
     /// Thrown hard over the browser, she goes in, if a page there is ready to catch her.
@@ -514,13 +583,39 @@ impl App {
         self.puppet.call("setOut", (false,));
     }
 
+    /// Opens the new version in the place of this one. Returns whether this one should close.
+    fn take_over(&mut self) -> bool {
+        *self.update.lock().unwrap() = None; // once is enough: after a failure, the next start tries again
+        let Ok(program) = std::env::current_exe() else { return false };
+        if let Err(e) = update::swap(&program) {
+            eprintln!("update: {e}");
+            return false;
+        }
+        let (out, follows) = { let state = self.link.state.lock().unwrap(); (state.out, state.follows) };
+        let seat = [self.pos[0].to_string(), self.pos[1].to_string(), out.to_string(), follows.to_string()];
+        match std::process::Command::new(&program).arg("--updated").args(seat).spawn() {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("update: {e}");
+                update::swap_back(&program);
+                false
+            }
+        }
+    }
+
     fn menu(&mut self) -> bool {
         let out = self.link.state.lock().unwrap().out;
+        let update = self.update.lock().unwrap().as_ref().map(|version| format!("Update to {version} now"));
         let picked = unsafe {
             let menu = CreatePopupMenu();
-            for (id, text) in [(1, if out { "Send her to the browser" } else { "Bring her to the desktop" }), (2, "Copy link code"), (3, "Quit")] {
+            for (id, text) in [(1, if out { "Send her to the browser" } else { "Bring her to the desktop" }), (2, "Settings"), (3, "Copy link code"), (4, "Quit")] {
                 AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
             }
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            match &update {
+                Some(text) => AppendMenuW(menu, MF_STRING, 5, wide(text).as_ptr()),
+                None => AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(concat!("Farah ", env!("CARGO_PKG_VERSION"))).as_ptr()),
+            };
             let mut p = POINT { x: 0, y: 0 };
             GetCursorPos(&mut p);
             SetForegroundWindow(self.window); // or the menu would stay open after a click elsewhere
@@ -534,8 +629,10 @@ impl App {
                 self.link.set_out(true, None);
                 self.puppet.call("setOut", (true,));
             }
-            2 => copy(self.window, &self.key),
-            3 => return false,
+            2 => self.open_settings(),
+            3 => copy(self.window, &self.key),
+            4 => return false,
+            5 => return !self.take_over(),
             _ => {}
         }
         true
@@ -683,6 +780,19 @@ fn icon(picture: &Pixmap) -> HICON {
         DeleteObject(mask);
         icon
     }
+}
+
+/// How long ago the mouse or the keyboard was used.
+fn idle_ms() -> u32 {
+    unsafe {
+        let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if GetLastInputInfo(&mut last) == 0 { 0 } else { GetTickCount().wrapping_sub(last.dwTime) }
+    }
+}
+
+/// Opens a page in the user's browser.
+fn open(page: &str) {
+    unsafe { ShellExecuteW(null_mut(), null(), wide(page).as_ptr(), null(), null(), SW_SHOWNORMAL) };
 }
 
 fn copy(window: HWND, text: &str) {

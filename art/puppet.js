@@ -17,6 +17,13 @@ const IDLE_EVERY = [45 * 1000, 90 * 1000]; // the same for the little idle scene
 const EFFORT_EVERY = [25 * 1000, 40 * 1000]; // and for the effort scenes, while a thought takes long
 const REST_MS = 15 * 1000; // no idle scene this soon after typing or after a new mood
 
+// ---------- Settings: what was turned off. Each place keeps a copy, and the newest one wins ----------
+// off holds ids: 'weather', 'hours' and 'dates' for groups of accessories, an accessory's own id, and
+// 'shown', 'bubbles', 'scenes', 'typing', 'mouse', 'follow', 'skips', 'music' and 'dinner' for what she does.
+// birthday is month * 100 + day, or 0 when it is not set. at is when they last changed.
+let settings = { off: [], birthday: 0, at: 0 };
+const allows = (id) => !settings.off.includes(id);
+
 // ---------- Animation ----------
 const anim = { from: FACE.POSES.neutral, to: FACE.POSES.neutral, fromId: 'neutral', toId: 'neutral', t: 1, shut: 0, take: 0, cover: true };
 const worn = { from: [1, 0, 0], old: null, now: null, t: 1 }; // the accessory, and the fit it changes from
@@ -103,6 +110,7 @@ const aim = { x: 0, y: 0 };
 let typedAt = -Infinity;
 // The mouse moved to x, y. She only sometimes cares.
 function glance(x, y) {
+  if (!allows('mouse')) return;
   const now = performance.now();
   if (now >= target.until && now >= target.next) {
     target.field = null;
@@ -138,7 +146,7 @@ let nextIdle = performance.now() + between(IDLE_EVERY) / 2, nextEffort = 0, mood
 const played = { idle: null, effort: null }; // the last of each kind, so none repeats right away
 let lastMood = 'neutral'; // of the last tagged reply, even after a new message
 let mood = 'neutral', tagged = false, shown = 'neutral', working = false, streamStart = 0; // what the reply asks for, and what she shows
-let active = Date.now(), preview = null, tryOn = null;
+let active = Date.now(), tryOn = null; // tryOn: an accessory being tried on in the settings
 function startIdle(kind, id) {
   played[kind] = id;
   idle = { id, ms: 0, over: shown };
@@ -152,11 +160,11 @@ function stopIdle() {
   nextEffort = performance.now() + between(EFFORT_EVERY);
 }
 // Plain replies are where serious subjects land, so a tagged neutral keeps her still, and so does concerned
-const mayIdle = (now) => !turn.away && now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !preview && !tryOn && !working
+const mayIdle = (now) => allows('scenes') && !turn.away && now > nextIdle && now - Math.max(typedAt, moodAt) > REST_MS && now > target.until && body.mode === 'rest' && !tryOn && !working
   && !['concerned', 'sleepy', 'offended'].includes(shown) && !(tagged && mood === 'neutral');
 // She only looks focused once a thought is long. If the talk was heavy, she just works.
-const mayStrain = (now) => !turn.away && shown === 'focused' && working && now > nextEffort && now - moodAt > 1500 && now - typedAt > READ_MS && now > target.until
-  && body.mode === 'rest' && !preview && !tryOn && lastMood !== 'concerned';
+const mayStrain = (now) => allows('scenes') && !turn.away && shown === 'focused' && working && now > nextEffort && now - moodAt > 1500 && now - typedAt > READ_MS && now > target.until
+  && body.mode === 'rest' && !tryOn && lastMood !== 'concerned';
 function playNext(kind) {
   const rest = PLAYS.fitting(PLAYS[kind], worn.now).filter((id) => id !== played[kind]);
   startIdle(kind, rest[Math.floor(Math.random() * rest.length)]);
@@ -349,12 +357,11 @@ function letGo(clicked) {
   update();
 }
 
-// ---------- What she shows: a reaction, then a preview, then the work, then the mood ----------
+// ---------- What she shows: a reaction, then the work, then the mood ----------
 function setLook(dressed) {
   const now = Date.now();
   if (mood !== 'sleepy' || working) woken = false;
   const id = now < reaction.until ? reaction.id
-    : preview ? preview
     : working ? (now - streamStart > LONG_TASK_MS ? 'focused' : 'thinking')
     : now - active > IDLE_MS ? 'sleepy'
     : FACE.POSES[mood] && !woken ? mood : 'neutral';
@@ -404,7 +411,7 @@ function balloonSpot(w, h, [l, t, r]) {
 
 // ---------- Music: she nods along while something plays ----------
 let music = false, nod = 0; // nod: which of the 16 drawings of a nod is on screen
-const nodding = () => music && !turn.away && !idle && body.mode === 'rest' && !['concerned', 'sleepy'].includes(shown);
+const nodding = () => music && allows('music') && !turn.away && !idle && body.mode === 'rest' && !['concerned', 'sleepy'].includes(shown);
 
 // ---------- What to wear: dates first, then the sky, then hours ----------
 // Easter Sunday for a year, since Carnival moves with it
@@ -413,26 +420,29 @@ const easter = (y) => {
   const e = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - d - (c % 4)) % 7, f = d + e - 7 * Math.floor((a + 11 * d + 22 * e) / 451) + 114;
   return new Date(y, Math.floor(f / 31) - 1, f % 31 + 1);
 };
-// birthday is month * 100 + day, or 0 when it is not set. sky is an accessory id or null.
+// sky is an accessory id or null.
 // hijri(day) comes from the host: the Islamic month * 100 + day in the Umm al-Qura calendar, which can differ from local moon sighting by a day.
-function pickFor(now, birthday, sky) {
+function pickFor(now, sky) {
   const y = now.getFullYear(), md = (now.getMonth() + 1) * 100 + now.getDate(), hour = now.getHours(), weekday = now.getDay();
   const day = new Date(y, now.getMonth(), now.getDate(), 12), toEaster = Math.round((easter(y) - day) / 864e5 + 0.5);
   const moon = hijri(day), ramadan = Math.floor(moon / 100) === 9;
-  if (md === birthday) return 'party';
-  if ((moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213)) return 'eid';
-  if (ramadan && (hour >= 18 || hour < 6)) return 'lantern';
-  if (md === 1231 || md === 101) return 'sparkler';
-  if (toEaster >= 47 && toEaster <= 50) return 'feathers';
-  if (md === 320) return 'frog';
-  if (md === 401) return 'moustache';
-  if (md === 1031) return 'witch';
-  if (now.getDate() === 13 && weekday === 5) return 'cat';
-  if (md >= 612 && md <= 629) return 'straw';
-  if (md >= 1213 && md <= 1225) return 'antlers';
-  if (hour < 6) return 'nightcap';
-  if (sky) return sky;
-  if (hour < 10 && !ramadan) return 'coffee';
-  if (weekday % 6 === 0 && hour >= 10 && hour < 18) return 'sunglasses';
-  return null;
+  // The first one that is due and not turned off
+  const found = [
+    ['dates', 'party', md === settings.birthday],
+    ['dates', 'eid', (moon >= 1001 && moon <= 1003) || (moon >= 1210 && moon <= 1213)],
+    ['dates', 'lantern', ramadan && (hour >= 18 || hour < 6)],
+    ['dates', 'sparkler', md === 1231 || md === 101],
+    ['dates', 'feathers', toEaster >= 47 && toEaster <= 50],
+    ['dates', 'frog', md === 320],
+    ['dates', 'moustache', md === 401],
+    ['dates', 'witch', md === 1031],
+    ['dates', 'cat', now.getDate() === 13 && weekday === 5],
+    ['dates', 'straw', md >= 612 && md <= 629],
+    ['dates', 'antlers', md >= 1213 && md <= 1225],
+    ['hours', 'nightcap', hour < 6],
+    ['weather', sky, !!sky],
+    ['hours', 'coffee', hour >= 6 && hour < 10 && !ramadan],
+    ['hours', 'sunglasses', weekday % 6 === 0 && hour >= 10 && hour < 18]
+  ].find(([group, id, due]) => due && allows(group) && allows(id));
+  return found ? found[1] : null;
 }
