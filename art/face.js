@@ -592,24 +592,10 @@ const PLAYS = (() => {
     }
   };
 
-  // A reply is ready: a hand comes up beside her and waves
-  const wave = {
-    clash: [], framed: true,
-    ms: 3400,
-    looks: [[0, 'fond']],
-    draw(ms, take) {
-      const up = ease(span(ms, 0, 350)) - ease(span(ms, 3000, 3400));
-      if (up < 0.03) return [];
-      const { line, cut } = kit(take, 232, 1020 - 330 * up, 1.12, 0.3 * Math.sin(ms / 130) - 0.12);
-      return [
-        ...cut([[-58, 60], [-64, 230], [64, 230], [58, 60], [0, 48]], BLUE),
-        ...cut([[-46, 70], [-60, 6], [-98, -34], [-112, -62], [-92, -76], [-62, -50], [-52, -44], [-58, -116], [-52, -152], [-32, -150], [-24, -112], [-20, -72], [-16, -126], [-6, -170], [14, -168], [18, -124], [18, -74], [30, -114], [46, -148], [64, -140], [60, -102], [50, -58], [70, -76], [90, -92], [102, -78], [88, -44], [66, 4], [50, 70], [0, 78]], IVORY, 12),
-        line([[-20, 6], [6, 14], [30, 2]], 7)
-      ];
-    }
-  };
+  // A reply is ready: she smiles while the place she lives in makes her jump
+  const call = { clash: [], ms: 2600, looks: [[0, 'fond']], draw: () => [] };
 
-  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy, wave };
+  const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy, call };
   // What is on screen at a moment of a scene: the pose, the props in front of her, and where the eyes go
   const at = (id, ms, take = 0) => {
     const s = SCENES[id];

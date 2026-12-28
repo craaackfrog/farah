@@ -34,14 +34,23 @@ function balloon(w, h) {
 }
 
 // ---------- Useful things: replies that wait, music, dinner ----------
-const WAVE_EVERY = 9000, WAVES = 3; // then only the dot stays
+const CALL_EVERY = 9000, CALLS = 3; // then only the dot stays
+const LEAPS = [0, 420, 840, 1260, 1680]; // when each jump of a call starts
 const LONG_SIT = 3 * 60 * 60 * 1000, BREAK_MS = 10 * 60 * 1000, NAG_EVERY = 12 * 60 * 60 * 1000;
-let notices = 0, waves = 0, waveAt = 0, called = false;
+let notices = 0, calls = 0, callAt = 0, leaps = 0, called = false;
 let satAt = Date.now(), naggedAt = -Infinity, track = '';
 function setNotices(n) {
-  if (n > notices) { waves = WAVES; waveAt = clock + 800; } // after the face of the new mood
+  if (n > notices) { calls = CALLS; callAt = clock + 800; } // after the face of the new mood
   notices = n;
   paint();
+}
+// A small jump that leans to one side. The spring brings her back to her place.
+function leap(side) {
+  body.speed = [side * 260, -900];
+  body.spin += side * 300;
+  body.squash[1] = 0.12;
+  body.pos[1] -= 1; // off her place, or she would count as settled
+  wake();
 }
 function setMusic(title, artist) {
   music = title != null;
@@ -55,12 +64,14 @@ function setMusic(title, artist) {
 function beUseful(idleMs) {
   const now = Date.now(), hour = new Date().getHours();
   if (idleMs > BREAK_MS) satAt = now;
-  if (waves && lastMood === 'concerned') waves = 0; // the dot is enough on a bad day
-  if (waves && clock > waveAt && onScreen() && body.mode === 'rest' && !turn.away) {
-    startIdle('wave', 'wave');
-    if (waves-- === WAVES && mayTalk() && !(tagged && mood === 'neutral')) say(lineFor('ready'), 8000);
-    waveAt = clock + WAVE_EVERY;
+  if (calls && lastMood === 'concerned') calls = 0; // the dot is enough on a bad day
+  if (calls && clock > callAt && onScreen() && body.mode === 'rest' && !turn.away) {
+    startIdle('call', 'call');
+    leaps = 0;
+    if (calls-- === CALLS && mayTalk() && !(tagged && mood === 'neutral')) say(lineFor('ready'), 8000);
+    callAt = clock + CALL_EVERY;
   }
+  if (idle?.id === 'call' && !grab && body.mode === 'rest' && idle.ms >= LEAPS[leaps]) leap(leaps++ % 2 ? 1 : -1);
   if (now - satAt > LONG_SIT && (hour >= 22 || hour < 5) && now - naggedAt > NAG_EVERY && !covered && lastMood !== 'concerned') {
     naggedAt = now;
     if (out) { if (mayTalk()) say(lineFor('dinner'), 8000); }
@@ -155,7 +166,7 @@ function release(clicked) {
   if (clicked && notices && grab && body.mode !== 'held') {
     called = true; // the click answers the notice, and is not a poke
     grab = null;
-    waves = 0;
+    calls = 0;
     if (idle) stopIdle();
     return;
   }
