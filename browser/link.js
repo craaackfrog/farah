@@ -132,7 +132,7 @@ function tellApp(dressed) {
   link.toldAt = now;
   askApp('/mood', news, () => {});
 }
-// ---------- A reply is ready while you are elsewhere: she waves, and a click on her brings you here ----------
+// ---------- A reply is ready while you are elsewhere: she jumps, and a click on her brings you here ----------
 function replyReady() {
   if (!link.key || link.calling || isHere() || !GM_getValue('out', false)) return;
   link.calling = true;
