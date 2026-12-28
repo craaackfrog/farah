@@ -27,6 +27,17 @@ She also comes along by herself when you go to another tab or window, and goes b
 
 The app listens on `127.0.0.1:32724` only, and refuses every request without the link code. It receives moods, accessories, the place of the text caret, the size of the page and whether a reply is ready, never the conversation. The code is kept in `.farah` in your user folder.
 
+## The watch face
+
+`farah-watch.[version].apk` is a Wear OS face for the Galaxy Watch8, on true black. Her mood follows the hour, and rain, a low battery, a racing heart, the step goal and New Year change it too. Tapping her startles her. Always-on mode shows only her sleeping outline. Hold the face and open its settings to choose the digits (tall ones like the Galaxy lock screen, One UI Sans, Figtree, Lexend or the brush) and what the two corner shortcuts show.
+
+It has its own version, at the top of `watch/build.mjs`, and no code inside, only images and a Watch Face Format file. To build it:
+
+    python3 watch/fonts.py fonts OneUI-variable.ttf
+    FRAMEWORK=/usr/share/android-framework-res/framework-res.apk KEYSTORE=key.jks FONTS=fonts node watch/build.mjs out
+
+`fonts.py` downloads Figtree and Lexend. One UI Sans is Samsung's and is not in this repository: give its variable font file to have it bundled, or leave it out and the watch's own font stands in. The build needs Playwright, Python's `fonttools` and the Ubuntu packages `aapt`, `zipalign`, `apksigner` and `android-framework-res`. Updates only install over a build signed with the same key, which is not in this repository. `out/previews` then shows every mood, read back from the finished file.
+
 ## Where things live
 
 One folder for each place she lives in, and one for what they share.
@@ -35,9 +46,10 @@ One folder for each place she lives in, and one for what they share.
 | --- | --- |
 | `art/` | Her drawing (`face.js`), how she moves (`puppet.js`) and the icons. Every platform reads from here and none keeps a copy, so a change to her face reaches all of them. |
 | `browser/` | What she needs on claude.ai, and the current `farah.[version].user.js`. `node browser/build.mjs` joins it with `art/` into the script. |
+| `watch/` | The Wear OS face, described above. `watch/build.mjs` builds the `.apk`. |
 | `windows/` | The Windows app, in Rust. `cargo test` in there runs on any system, and `windows/pack.sh dist` builds the `.exe` and the `.mcpb`. |
 
-A new platform gets its own folder beside these, with its own build. `watch/` and `android/` are the names set aside for the next two. A platform folder may use `art/`, never another platform's code.
+A new platform gets its own folder beside these, with its own build. `android/` is the name set aside for the next one. A platform folder may use `art/`, never another platform's code.
 
 `farah.user.js` stays at the root, because installed scripts update from that address. Built apps go in `dist/`, which git ignores, and signing keys never go in the repository.
 
