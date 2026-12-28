@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds farah.[version].exe and farah.[version].mcpb into the given folder: app/pack.sh dist
+# Builds farah.[version].exe and farah.[version].mcpb into the given folder: windows/pack.sh dist
 # On Linux it needs mingw-w64 and: rustup target add x86_64-pc-windows-gnu
 set -e
 mkdir -p "$1"
@@ -11,7 +11,7 @@ exe=target/x86_64-pc-windows-gnu/release/farah.exe
 bundle=$(mktemp -d)
 mkdir "$bundle/server"
 cp "$exe" "$bundle/server/farah.exe"
-cp mcpb/icon.png "$bundle/icon.png"
+cp ../art/icon.png "$bundle/icon.png"
 sed "s/{{VERSION}}/$version/" mcpb/manifest.json > "$bundle/manifest.json"
 npx --yes @anthropic-ai/mcpb pack "$bundle" "$out/farah.$version.mcpb"
 cp "$exe" "$out/farah.$version.exe"
