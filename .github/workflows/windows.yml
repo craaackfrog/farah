@@ -1,0 +1,54 @@
+# Builds the Windows app. A pull request keeps the files for two weeks, to try before merging.
+# On main, a version that has no release yet gets one, with the .exe and the .mcpb.
+name: Windows app
+on:
+  pull_request:
+    paths: [art/**, windows/**, .github/workflows/windows.yml]
+  push:
+    branches: [main]
+    paths: [art/**, windows/**, .github/workflows/windows.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: cargo test
+        working-directory: windows
+      - run: sh windows/pack.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: farah-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: windows-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: farah-windows
+          path: dist
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' windows/Cargo.toml | head -1)
+          if gh api "repos/$GH_REPO/releases/tags/v$version" --silent 2>/dev/null; then
+            echo "::notice::$version is already released. Raise the version in windows/Cargo.toml to publish a new one."
+          else
+            gh release create "v$version" dist/* --target "$GITHUB_SHA" --title "$version" --notes ""
+          fi

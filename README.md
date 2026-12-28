@@ -53,6 +53,10 @@ A new platform gets its own folder beside these, with its own build. `android/` 
 
 `farah.user.js` stays at the root, because installed scripts update from that address. Built apps go in `dist/`, which git ignores, and signing keys never go in the repository.
 
+## Builds on GitHub
+
+Every change to `windows/` or `art/` builds the Windows app. In a pull request the files are at the bottom of the run's page. On `main`, a new version goes to [Releases](https://github.com/craaackfrog/farah/releases) by itself, and a version already there is left alone. The watch face is built by hand, because its `.apk` needs the signing key and One UI Sans.
+
 ## Versions
 
 - Versions follow [SemVer](https://semver.org).
