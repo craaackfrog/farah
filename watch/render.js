@@ -14,7 +14,7 @@ async function renderWatchFace(xml, files, moment) {
   const color = (c) => c.length === 9 ? `#${c.slice(3)}${c.slice(1, 3)}` : c;
   const tinted = (img, c, w, h) => { const o = document.createElement('canvas'); o.width = w; o.height = h; const k = o.getContext('2d'); k.drawImage(img, 0, 0, w, h); k.globalCompositeOperation = 'source-in'; k.fillStyle = color(c); k.fillRect(0, 0, w, h); return o; };
   const kids = (el, tag) => [...el.children].filter((c) => !tag || c.tagName === tag);
-  const weight = (font) => ({ LIGHT: 300, MEDIUM: 500, SEMI_BOLD: 600 })[font.getAttribute('weight')];
+  const face = (font) => `${font.getAttribute('size')}px ${font.getAttribute('family') === 'SYNC_TO_DEVICE' ? 'sans-serif' : font.getAttribute('family')}`;
   const draw = (el, slot) => {
     if (el.tagName === 'Condition') {
       const tests = Object.fromEntries(kids(kids(el, 'Expressions')[0]).map((e) => [e.getAttribute('name'), e.textContent]));
@@ -22,7 +22,7 @@ async function renderWatchFace(xml, files, moment) {
       if (hit) kids(hit).forEach((c) => draw(c, slot));
       return;
     }
-    if (el.tagName === 'ListConfiguration') { const id = moment.DIGITS || 'system'; kids(kids(el).find((o) => o.getAttribute('id') === id)).forEach((c) => draw(c, slot)); return; }
+    if (el.tagName === 'ListConfiguration') { const id = moment.DIGITS || 'tall'; kids(kids(el).find((o) => o.getAttribute('id') === id)).forEach((c) => draw(c, slot)); return; }
     if (!['Group', 'PartImage', 'PartText', 'PartAnimatedImage', 'DigitalClock', 'TimeText', 'ComplicationSlot'].includes(el.tagName)) return;
     const a = { alpha: 255, angle: 0 };
     for (const { name, value: v } of el.attributes) a[name] = isNaN(v) ? v : +v;
@@ -33,11 +33,11 @@ async function renderWatchFace(xml, files, moment) {
     if (a.angle) { g.translate(a.width / 2, a.height / 2); g.rotate(a.angle * Math.PI / 180); g.translate(-a.width / 2, -a.height / 2); }
     if (el.tagName === 'PartImage') {
       const name = kids(el, 'Image')[0].getAttribute('resource');
-      if (name.startsWith('[')) { g.strokeStyle = color(a.tintColor); g.lineWidth = 3; g.strokeRect(4, 4, 16, 16); } // the system draws its own icon here
+      if (name.startsWith('[')) { g.strokeStyle = color(a.tintColor); g.lineWidth = 3; g.strokeRect(a.width / 5, a.height / 5, a.width * 0.6, a.height * 0.6); } // the system draws its own icon here
       else g.drawImage(pics[name], 0, 0, a.width, a.height);
     } else if (el.tagName === 'PartText') {
       const font = el.querySelector('Font'), tpl = font.querySelector('Template') || font, params = kids(tpl).map((p) => p.getAttribute('expression')).map((e) => e === '[COMPLICATION.TEXT]' ? slot : value(e));
-      g.font = `${weight(font)} ${font.getAttribute('size')}px sans-serif`; g.fillStyle = color(font.getAttribute('color')); g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = face(font); g.fillStyle = color(font.getAttribute('color')); g.textAlign = 'center'; g.textBaseline = 'middle';
       const text = tpl.firstChild.data.replace(/%s/g, () => params.shift());
       if (g.measureText(text).width > a.width) throw new Error(`Too wide: ${text}`);
       g.fillText(text, a.width / 2, a.height / 2);
@@ -48,7 +48,7 @@ async function renderWatchFace(xml, files, moment) {
       const text = String(a.format === 'hh' ? moment.HOUR_0_23 : moment.MINUTE).padStart(2, '0'), type = kids(el, 'Font')[0];
       if (type) {
         const end = a.align === 'END';
-        g.font = `${weight(type)} ${type.getAttribute('size')}px sans-serif`; g.fillStyle = color(type.getAttribute('color')); g.textAlign = end ? 'right' : 'left'; g.textBaseline = 'middle';
+        g.font = face(type); g.fillStyle = color(type.getAttribute('color')); g.textAlign = end ? 'right' : 'left'; g.textBaseline = 'middle';
         g.fillText(text, end ? a.width : 0, a.height / 2); g.restore();
         return;
       }

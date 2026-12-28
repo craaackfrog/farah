@@ -8,9 +8,15 @@ const WATCH = (() => {
   // On black her hijab is cloth in clay around a paper face
   const CLOTH = blob([...FACE.tools.HOOD, [650, 880], [505, 890], [360, 880]]), SKIN = blob(FACE.tools.OPENING.slice(0, -1));
   // Hats shrink the head towards the shoulders. Here the chin stays put instead, or the round edge would cut her mouth.
-  const CHIN = 735, fitted = ([s, dx, dy]) => [s, 0, 0, s, 505 * (1 - s) + dx, CHIN * (1 - s)];
+  // Tall things shrink a little more so they stay under the digits, and the cup's lean would push her onto a corner shortcut
+  const SHRINK = { party: 0.91, cat: 0.92, umbrella: 0.88 }, CENTRED = ['coffee'];
+  const CHIN = 735, fitted = (wear) => { const [k, dx] = WEAR.wear(wear, 0).fit, s = k * (SHRINK[wear] || 1); return [s, 0, 0, s, 505 * (1 - s) + (CENTRED.includes(wear) ? 0 : dx), CHIN * (1 - s)]; };
+  // The two corner shortcuts: where their boxes sit on the watch
+  const SLOTS = [58, 330].map((x) => ({ x, y: 304, w: 92, h: 82 }));
+  const onSlot = (d, m) => { const n = d.match(/-?[\d.]+/g).map(Number), x = m[0] * n[0] + m[4], y = m[3] * n[1] + m[5]; return SLOTS.some((b) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h); };
+
   // Accessories made for a light page: a paper edge keeps their black lines visible, and the cup moves in from the round edge
-  const NUDGE = { coffee: [-78, -165], party: [0, 24], cat: [0, 14], umbrella: [0, 10] };
+  const NUDGE = { coffee: [-125, -420], party: [0, 24], cat: [0, 14], umbrella: [0, 10] };
   const edge = (paths) => paths.map((p) => ({ d: p.d, fill: IVORY, edge: 13 }));
   const poseOf = (id) => FACE.POSES[id] || FACE.EXTRAS[id];
 
@@ -41,17 +47,18 @@ const WATCH = (() => {
 
   // The marks beside her head float on black here, so their ink turns ivory
   const floating = (mark, wear, take) => {
-    const { fit, mark: aside } = WEAR.wear(wear, take), k = FACE.marks(mark, take), high = k.at[1] < 400, [x, y] = high ? aside : [0, 0];
-    return [{ m: times(times(HEAD, fitted(fit)), [1, 0, 0, 1, x, y]), paths: [{ d: k.ink, fill: high ? IVORY : INK }, { d: k.drop, fill: '#6A9BCC' }].filter((p) => p.d) }];
+    const { fit, mark: aside } = WEAR.wear(wear, take), k = FACE.marks(mark, take), high = k.at[1] < 400, [x, y] = high ? aside : [0, 0], lift = wear === 'party' ? -100 : 0; // clear of the right shortcut
+    return [{ m: times(times(HEAD, fitted(wear)), [1, 0, 0, 1, x, y + lift]), paths: [{ d: k.ink, fill: high ? IVORY : INK }, { d: k.drop, fill: '#6A9BCC' }].filter((p) => p.d) }];
   };
   const markOf = (s, take) => s.wear === 'umbrella' ? [] : floating(s.look, s.wear, take); // the rain already fills that spot
 
   // Her head as groups of { m, paths }, back to front. pupils: 'with', 'without' or 'only'.
   const head = (pose, { wear = null, take = 0, mark = null, props = [], pupils = 'with' } = {}) => {
-    const { layers, fit } = WEAR.wear(wear, take), m = times(HEAD, fitted(fit)), aloft = times(m, [1, 0, 0, 1, ...(NUDGE[wear] || [0, 0])]);
+    const { layers, fit } = WEAR.wear(wear, take), m = times(HEAD, fitted(wear)), aloft = times(m, [1, 0, 0, 1, ...(NUDGE[wear] || [0, 0])]);
     const dots = pose.eyes.map(({ pupil: [x, y, r] }) => ({ d: disc(x, y, r, r * 1.15), fill: INK }));
     if (pupils === 'only') return [{ m, paths: dots.filter((p) => p.d) }];
     const f = FACE.draw(pupils === 'with' ? pose : { ...pose, eyes: pose.eyes.map((e) => ({ ...e, pupil: [e.pupil[0], e.pupil[1], 0] })) }, take);
+    const front = wear === 'umbrella' ? layers.front.filter((p) => !(p.fill === '#6A9BCC' && onSlot(p.d, aloft))) : layers.front;
     const groups = [
       { m: aloft, paths: [...edge(layers.back), ...layers.back] },
       { m, paths: [
@@ -59,7 +66,7 @@ const WATCH = (() => {
         ...['nose', 'eyes', 'brows'].map((k) => ({ d: f[k], fill: INK })), { d: f.lips, fill: '#B8606A' }, { d: f.inner, fill: f.innerFill },
         ...layers.skin, ...props
       ] },
-      { m: aloft, paths: [...edge(layers.front), ...layers.front] }
+      { m: aloft, paths: [...edge(front), ...front] }
     ];
     if (mark) groups.push(...floating(mark, wear, take));
     return groups.map((g) => ({ ...g, paths: g.paths.filter((p) => p.d) }));
@@ -102,6 +109,23 @@ const WATCH = (() => {
     9: [[[79, 46], [62, 73], [34, 72], [18, 46], [30, 20], [56, 13], [79, 32], [82, 66], [70, 106], [46, 138]]]
   };
   const digit = (n, w) => DIGITS[n].map((p, i) => brush(p, w, 1.1 + n * 0.9 + i * 1.7)).join('');
+  // Tall rounded digits after the Galaxy lock screen clock, on a 46 x 100 sheet
+  const TALL = {
+    0: 'M8.5 23C8.5 4 37.5 4 37.5 23V77C37.5 96 8.5 96 8.5 77Z',
+    1: 'M30 9V91M30 9C27 22 19 28 9 29',
+    2: 'M9 27C9 3 37 3 37 27C37 46 15 66 9 91H37',
+    3: 'M9 23C9 4 37 3 37 28C37 43 30 49 20 49C31 49 37 57 37 72C37 97 9 96 9 77',
+    4: 'M31 9C30 32 19 52 9 69H35M35 48V91',
+    5: 'M36 9H12L10 47C18 37 37 40 37 66C37 96 9 97 9 77',
+    6: 'M36 17C30 3 9 7 9 40V72C9 97 37 97 37 71C37 47 14 44 9 58',
+    7: 'M9 27V9H37C33 40 22 60 21 91',
+    8: 'M23 9C5 9 5 48 23 48C41 48 41 9 23 9ZM23 48C3 48 3 91 23 91C43 91 43 48 23 48Z',
+    9: 'M10 83C16 97 37 93 37 60V28C37 3 9 3 9 29C9 53 32 56 37 42'
+  };
+  const TALLCLOCK = { y: 66, w: 57, h: 108, hours: 110, minutes: 256 };
+  const tall = (n, width) => ({ d: TALL[n], stroke: width, m: [1.08, 0, 0, 1.08, (TALLCLOCK.w - 46 * 1.08) / 2, 0] });
+  const tallColon = (width) => [{ m: [1, 0, 0, 1, 0, 0], paths: [30, 62].map((y) => ({ d: `M240 ${TALLCLOCK.y + 108 * y / 100}v11`, stroke: width, fill: IVORY })) }];
+
   // The clock row. Brushed digits are 62 x 93, hours in ivory and minutes in clay
   const CLOCK = { y: 62, w: 62, h: 93, k: 0.62, hours: 100, minutes: 256, colon: [240, [92, 124]], brush: 22, thin: 8, type: 108 }; // type: the size in the watch's own font
 
@@ -115,7 +139,8 @@ const WATCH = (() => {
   };
 
   const black = (c) => c === '#141413' ? INK : c; // her ink is true black here, so those pixels stay off
-  const svg = (groups, view = '0 0 480 480') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${view}">${groups.map((g) => `<g transform="matrix(${g.m.join(' ')})">${g.paths.map((p) => `<path d="${p.d}" fill="${black(p.fill)}"${p.edge ? ` stroke="${black(p.fill)}" stroke-width="${p.edge}" stroke-linejoin="round"` : ''}/>`).join('')}</g>`).join('')}</svg>`;
+  const stroked = (p) => `<path d="${p.d}" transform="matrix(${(p.m || [1, 0, 0, 1, 0, 0]).join(' ')})" fill="none" stroke="${p.fill}" stroke-width="${p.stroke}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const svg = (groups, view = '0 0 480 480') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${view}">${groups.map((g) => `<g transform="matrix(${g.m.join(' ')})">${g.paths.map((p) => p.stroke ? stroked(p) : `<path d="${p.d}" fill="${black(p.fill)}"${p.edge ? ` stroke="${black(p.fill)}" stroke-width="${p.edge}" stroke-linejoin="round"` : ''}/>`).join('')}</g>`).join('')}</svg>`;
   const blinkOf = (s, amount) => FACE.blink(poseOf(s.look), amount);
-  return { STATES, stateHead, head, blinkOf, roams, GAZE, BLINK, eyeBox, reach, poke, digit, colon, CLOCK, outline, svg, colors: { INK, IVORY, CLAY, STRAW } };
+  return { STATES, stateHead, head, blinkOf, roams, GAZE, BLINK, eyeBox, reach, poke, digit, colon, tall, tallColon, TALLCLOCK, SLOTS, CLOCK, outline, svg, colors: { INK, IVORY, CLAY, STRAW } };
 })();

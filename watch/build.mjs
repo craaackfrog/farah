@@ -2,21 +2,27 @@
 // Draws every image from scene.js in Chromium, writes the Watch Face Format project and packs a signed APK.
 // Needs playwright, aapt2, zipalign and apksigner. FRAMEWORK is the framework-res.apk of Android 14, KEYSTORE the signing key (password: android).
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-const VERSION = '0.1.0', CODE = 1;
-const { FRAMEWORK, KEYSTORE } = process.env;
+const VERSION = '0.2.0', CODE = 2;
+const { FRAMEWORK, KEYSTORE, FONTS } = process.env;
 if (!process.argv[2] || !FRAMEWORK || !KEYSTORE) throw new Error('Usage: FRAMEWORK=framework-res.apk KEYSTORE=key.jks node watch/build.mjs <out folder>');
 const out = resolve(process.argv[2]), res = `${out}/project/res`;
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 rmSync(`${out}/project`, { recursive: true, force: true });
-for (const dir of ['drawable-nodpi', 'raw', 'xml', 'values']) mkdirSync(`${res}/${dir}`, { recursive: true });
+for (const dir of ['drawable-nodpi', 'raw', 'xml', 'values', 'font']) mkdirSync(`${res}/${dir}`, { recursive: true });
 
 const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 480, height: 480 } });
 await page.addScriptTag({ content: `${read('../art/face.js')}\n${read('scene.js')}\n${read('render.js')}` });
+
+// ---------- Fonts: One UI Sans is only bundled when fonts.py was given it, else the watch's own font stands in ----------
+const bundled = readdirSync(FONTS).filter((f) => f.endsWith('.ttf'));
+for (const f of bundled) copyFileSync(`${FONTS}/${f}`, `${res}/font/${f}`);
+const family = (name, style = 'bold') => bundled.includes(`${name}_${style}.ttf`) ? `${name}_${style}` : 'SYNC_TO_DEVICE';
+for (const f of bundled) await page.evaluate(async ([name, data]) => { const face = new FontFace(name, `url(data:font/ttf;base64,${data})`); await face.load(); document.fonts.add(face); }, [f.slice(0, -4), readFileSync(`${FONTS}/${f}`, 'base64')]);
 
 // ---------- Images: each one is drawn on the whole canvas, then cut to what it covers ----------
 const images = {};
@@ -49,7 +55,7 @@ const when = (cases, other = '') => `<Condition><Expressions>${cases.map(([name,
 const FULL = 'x="0" y="0" width="480" height="480"';
 const { STATES, GAZE, BLINK, CLOCK } = await ask('({ STATES: WATCH.STATES, GAZE: WATCH.GAZE, BLINK: WATCH.BLINK, CLOCK: WATCH.CLOCK })');
 
-const dateText = (color) => `<PartText x="110" y="34" width="260" height="26"><Text align="CENTER" ellipsis="TRUE"><Font family="SYNC_TO_DEVICE" size="19" weight="MEDIUM" color="${color}"><Template>%s %s<Parameter expression="[DAY_OF_WEEK_S]"/><Parameter expression="[DAY]"/></Template></Font></Text></PartText>`;
+const dateText = (color) => `<PartText x="110" y="32" width="260" height="30"><Text align="CENTER" ellipsis="TRUE"><Font family="${family('oneui')}" size="23" color="${color}"><Template>%s %s<Parameter expression="[DAY_OF_WEEK_S]"/><Parameter expression="[DAY]"/></Template></Font></Text></PartText>`;
 
 const second = '[SECOND_MILLISECOND]';
 const gaze = GAZE.map(([from, to]) => `clamp(${second} - ${from}, 0, 1) - clamp(${second} - ${to}, 0, 1)`).join(' + ');
@@ -75,47 +81,57 @@ for (const [i, s] of STATES.entries()) {
   poses[s.id] = `<Group name="${s.id}" ${FULL}>${body}</Group>`;
 }
 
-// ---------- Digits ----------
-const size = [CLOCK.w, CLOCK.h], fonts = [];
-for (const [font, width] of [['brush', CLOCK.brush], ['thin', CLOCK.thin]]) {
+// ---------- Digits: two drawn sets, each with a heavy and a thin version for always-on ----------
+const fonts = [];
+const DRAWN = {
+  tall: { ...await ask('WATCH.TALLCLOCK'), glyph: (n, k) => `[{ m: [1, 0, 0, 1, 0, 0], paths: [{ ...WATCH.tall(${n}, ${k ? 5 : 16}), fill: '#FFFFFF' }] }]` },
+  brush: { ...CLOCK, glyph: (n, k) => `[{ m: [${CLOCK.k}, 0, 0, ${CLOCK.k}, 0, 0], paths: [{ d: WATCH.digit(${n}, ${k ? CLOCK.thin : CLOCK.brush}), fill: '#FFFFFF' }] }]` }
+};
+for (const [set, d] of Object.entries(DRAWN)) for (const [k, font] of [set, `${set}_thin`].entries()) {
   const glyphs = [];
-  for (let n = 0; n < 10; n++) glyphs.push(await image(`${font}_${n}`, `[{ m: [${CLOCK.k}, 0, 0, ${CLOCK.k}, 0, 0], paths: [{ d: WATCH.digit(${n}, ${width}), fill: '#FFFFFF' }] }]`, [0, 0, ...size]));
-  fonts.push(`<BitmapFont name="${font}">${glyphs.map((g, n) => `<Character name="${n}" resource="${g.name}" width="${size[0]}" height="${size[1]}"/>`).join('')}</BitmapFont>`);
+  for (let n = 0; n < 10; n++) glyphs.push(await image(`${font}_${n}`, d.glyph(n, k), [0, 0, d.w, d.h]));
+  fonts.push(`<BitmapFont name="${font}">${glyphs.map((g, n) => `<Character name="${n}" resource="${g.name}" width="${d.w}" height="${d.h}"/>`).join('')}</BitmapFont>`);
 }
-const clock = (font, hours, minutes) => `<DigitalClock ${FULL}>${[['hh', CLOCK.hours, hours], ['mm', CLOCK.minutes, minutes]].map(([format, x, color]) => `<TimeText format="${format}" align="CENTER" ${box([x, CLOCK.y, size[0] * 2, size[1]])}><BitmapFont family="${font}" size="${size[1]}" color="${color}"/></TimeText>`).join('')}</DigitalClock>`;
+const clock = (set, thin, hours, minutes) => { const d = DRAWN[set]; return `<DigitalClock ${FULL}>${[['hh', d.hours, hours], ['mm', d.minutes, minutes]].map(([format, x, color]) => `<TimeText format="${format}" align="CENTER" ${box([x, d.y, d.w * 2, d.h])}><BitmapFont family="${set}${thin ? '_thin' : ''}" size="${d.h}" color="${color}"/></TimeText>`).join('')}</DigitalClock>`; };
 
-// The same row in the watch's own font. Hours end and minutes start beside the colon, whatever the width of its digits.
-const typed = (weight, hours, minutes) => `<Group name="typed" ${FULL}><DigitalClock ${FULL}>${[['hh', 'END', 56, hours], ['mm', 'START', 254, minutes]].map(([format, align, x, color]) => `<TimeText format="${format}" align="${align}" ${box([x, 44, 170, 130])}><Font family="SYNC_TO_DEVICE" size="${CLOCK.type}" weight="${weight}" color="${color}"/></TimeText>`).join('')}</DigitalClock><PartText ${box([220, 48, 40, 110])}><Text align="CENTER"><Font family="SYNC_TO_DEVICE" size="84" weight="${weight}" color="${hours}">:</Font></Text></PartText></Group>`;
-const brushed = (font, hours, minutes, dots) => `<Group name="brushed" ${FULL}>${clock(font, hours, minutes)}${dots}</Group>`;
-const chosen = (system, brush) => `<ListConfiguration id="digits"><ListOption id="system">${system}</ListOption><ListOption id="brush">${brush}</ListOption></ListConfiguration>`;
+// The same row in a bundled font. Hours end and minutes start beside the colon, whatever the width of its digits.
+const typed = (name, style, hours, minutes) => {
+  const font = family(name, style);
+  return `<Group name="${name}" ${FULL}><DigitalClock ${FULL}>${[['hh', 'END', 56, hours], ['mm', 'START', 254, minutes]].map(([format, align, x, color]) => `<TimeText format="${format}" align="${align}" ${box([x, 50, 170, 130])}><Font family="${font}" size="${CLOCK.type}" color="${color}"/></TimeText>`).join('')}</DigitalClock><PartText ${box([220, 54, 40, 110])}><Text align="CENTER"><Font family="${font}" size="84" color="${hours}">:</Font></Text></PartText></Group>`;
+};
+const colon = { tall: [await image('colon_tall', 'WATCH.tallColon(17)'), await image('colon_tall_thin', 'WATCH.tallColon(5)')], brush: [await image('colon', 'WATCH.colon()')] };
+const drawn = (set, thin, hours, minutes) => `<Group name="${set}" ${FULL}>${clock(set, thin, hours, minutes)}${colon[set][thin ? 1 : 0] ? picture(colon[set][thin ? 1 : 0]) : ''}</Group>`;
+const OPTIONS = ['tall', 'oneui', 'figtree', 'lexend', 'brush'];
+const hourRow = (thin, hours, minutes) => `<ListConfiguration id="digits">${OPTIONS.map((id) => `<ListOption id="${id}">${DRAWN[id] ? drawn(id, thin, hours, minutes) : typed(id, thin ? 'light' : 'bold', hours, minutes)}</ListOption>`).join('')}</ListConfiguration>`;
 
-const slot = (id, name, x, provider) => `<ComplicationSlot slotId="${id}" name="${name}" displayName="${name}" x="${x}" y="292" width="78" height="60" supportedTypes="SHORT_TEXT EMPTY"><DefaultProviderPolicy defaultSystemProvider="${provider}" defaultSystemProviderType="SHORT_TEXT"/><BoundingRoundBox x="0" y="0" width="78" height="60" cornerRadius="20"/><Variant mode="AMBIENT" target="alpha" value="0"/><Complication type="SHORT_TEXT"><PartImage x="27" y="2" width="24" height="24" tintColor="#FFD97757"><Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]"/></PartImage><PartText x="0" y="30" width="78" height="26"><Text align="CENTER" ellipsis="TRUE"><Font family="SYNC_TO_DEVICE" size="20" weight="MEDIUM" color="#FFFAF9F5"><Template>%s<Parameter expression="[COMPLICATION.TEXT]"/></Template></Font></Text></PartText></Complication></ComplicationSlot>`;
+const slot = (id, name, box_, provider) => `<ComplicationSlot slotId="${id}" name="${name}" displayName="${name}" x="${box_.x}" y="${box_.y}" width="${box_.w}" height="${box_.h}" supportedTypes="SHORT_TEXT EMPTY"><DefaultProviderPolicy defaultSystemProvider="${provider}" defaultSystemProviderType="SHORT_TEXT"/><BoundingRoundBox x="0" y="0" width="${box_.w}" height="${box_.h}" cornerRadius="20"/><Variant mode="AMBIENT" target="alpha" value="0"/><Complication type="SHORT_TEXT"><PartImage x="28" y="2" width="36" height="36" tintColor="#FFD97757"><Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]"/></PartImage><PartText x="0" y="49" width="${box_.w}" height="30"><Text align="CENTER" ellipsis="TRUE"><Font family="${family('oneui')}" size="23" color="#FFFAF9F5"><Template>%s<Parameter expression="[COMPLICATION.TEXT]"/></Template></Font></Text></PartText></Complication></ComplicationSlot>`;
+const { SLOTS } = await ask('({ SLOTS: WATCH.SLOTS })');
 
-const outline = await image('outline', 'WATCH.outline()'), colon = await image('colon', 'WATCH.colon()');
+const outline = await image('outline', 'WATCH.outline()');
 const last = STATES.at(-1);
 const xml = `<?xml version="1.0" encoding="utf-8"?>
 <WatchFace width="480" height="480" clipShape="CIRCLE">
 <Metadata key="CLOCK_TYPE" value="DIGITAL"/><Metadata key="PREVIEW_TIME" value="10:09:30"/>
-<UserConfigurations><ListConfiguration id="digits" displayName="digits_label" defaultValue="system"><ListOption id="system" displayName="digits_system"/><ListOption id="brush" displayName="digits_brush"/></ListConfiguration></UserConfigurations>
+<UserConfigurations><ListConfiguration id="digits" displayName="digits_label" defaultValue="tall"><ListOption id="tall" displayName="digits_tall"/><ListOption id="oneui" displayName="digits_oneui"/><ListOption id="figtree" displayName="digits_figtree"/><ListOption id="lexend" displayName="digits_lexend"/><ListOption id="brush" displayName="digits_brush"/></ListConfiguration></UserConfigurations>
 <BitmapFonts>${fonts.join('')}</BitmapFonts>
 <Scene backgroundColor="#FF000000">
-${slot(0, 'slot_left', 26, 'STEP_COUNT')}
-${slot(1, 'slot_right', 376, 'WATCH_BATTERY')}
+${slot(0, 'slot_left', SLOTS[0], 'STEP_COUNT')}
+${slot(1, 'slot_right', SLOTS[1], 'WATCH_BATTERY')}
 <Group name="awake" ${FULL} alpha="255"><Variant mode="AMBIENT" target="alpha" value="0"/>
 ${dateText('#FFFAF9F5')}
-${chosen(typed('SEMI_BOLD', '#FFFAF9F5', '#FFD97757'), brushed('brush', '#FFFAF9F5', '#FFD97757', picture(colon)))}
+${hourRow(false, '#FFFAF9F5', '#FFD97757')}
 ${when(STATES.slice(0, -1).map((s) => [s.id, s.when, poses[s.id]]), poses[last.id])}
 </Group>
 <Group name="always_on" ${FULL} alpha="0"><Variant mode="AMBIENT" target="alpha" value="255"/>
 ${dateText('#FF8A8984')}
-${chosen(typed('LIGHT', '#FFB8B6B0', '#FFA65A41'), brushed('thin', '#FFB8B6B0', '#FFA65A41', ''))}
+${hourRow(true, '#FFB8B6B0', '#FFA65A41')}
 ${picture(outline)}
 </Group>
 </Scene>
 </WatchFace>
 `;
 writeFileSync(`${res}/raw/watchface.xml`, xml);
-writeFileSync(`${res}/values/strings.xml`, '<?xml version="1.0" encoding="utf-8"?>\n<resources><string name="app_name">Farah</string><string name="digits_label">Fonte da hora</string><string name="digits_system">Do relógio</string><string name="digits_brush">Pincel</string><string name="slot_left">Esquerda</string><string name="slot_right">Direita</string></resources>\n');
+writeFileSync(`${res}/values/strings.xml`, '<?xml version="1.0" encoding="utf-8"?>\n<resources><string name="app_name">Farah</string><string name="digits_label">Fonte da hora</string><string name="digits_tall">Alta</string><string name="digits_oneui">One UI Sans</string><string name="digits_figtree">Figtree</string><string name="digits_lexend">Lexend</string><string name="digits_brush">Pincel</string><string name="slot_left">Esquerda</string><string name="slot_right">Direita</string></resources>\n');
 writeFileSync(`${res}/xml/watch_face_info.xml`, '<?xml version="1.0" encoding="utf-8"?>\n<WatchFaceInfo><Preview value="@drawable/preview"/><Category value="CATEGORY_EMPTY"/><AvailableInRetail value="true"/><MultipleInstancesAllowed value="false"/><Editable value="true"/></WatchFaceInfo>\n');
 writeFileSync(`${out}/project/AndroidManifest.xml`, `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.farah.watchface" android:versionCode="${CODE}" android:versionName="${VERSION}">
