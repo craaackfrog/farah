@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-const VERSION = '0.2.0', CODE = 2;
+const VERSION = '0.3.0', CODE = 3;
 const { FRAMEWORK, KEYSTORE, FONTS } = process.env;
 if (!process.argv[2] || !FRAMEWORK || !KEYSTORE) throw new Error('Usage: FRAMEWORK=framework-res.apk KEYSTORE=key.jks node watch/build.mjs <out folder>');
 const out = resolve(process.argv[2]), res = `${out}/project/res`;

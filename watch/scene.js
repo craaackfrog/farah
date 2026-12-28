@@ -9,14 +9,13 @@ const WATCH = (() => {
   const CLOTH = blob([...FACE.tools.HOOD, [650, 880], [505, 890], [360, 880]]), SKIN = blob(FACE.tools.OPENING.slice(0, -1));
   // Hats shrink the head towards the shoulders. Here the chin stays put instead, or the round edge would cut her mouth.
   // Tall things shrink a little more so they stay under the digits, and the cup's lean would push her onto a corner shortcut
-  const SHRINK = { party: 0.91, cat: 0.92, umbrella: 0.88 }, CENTRED = ['coffee'];
+  const SHRINK = { party: 0.91, cat: 0.92, umbrella: 0.95 }, CENTRED = ['coffee'];
   const CHIN = 735, fitted = (wear) => { const [k, dx] = WEAR.wear(wear, 0).fit, s = k * (SHRINK[wear] || 1); return [s, 0, 0, s, 505 * (1 - s) + (CENTRED.includes(wear) ? 0 : dx), CHIN * (1 - s)]; };
   // The two corner shortcuts: where their boxes sit on the watch
   const SLOTS = [58, 330].map((x) => ({ x, y: 304, w: 92, h: 82 }));
-  const onSlot = (d, m) => { const n = d.match(/-?[\d.]+/g).map(Number), x = m[0] * n[0] + m[4], y = m[3] * n[1] + m[5]; return SLOTS.some((b) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h); };
 
   // Accessories made for a light page: a paper edge keeps their black lines visible, and the cup moves in from the round edge
-  const NUDGE = { coffee: [-125, -420], party: [0, 24], cat: [0, 14], umbrella: [0, 10] };
+  const NUDGE = { coffee: [-125, -420], party: [0, 24], cat: [0, 14] };
   const edge = (paths) => paths.map((p) => ({ d: p.d, fill: IVORY, edge: 13 }));
   const poseOf = (id) => FACE.POSES[id] || FACE.EXTRAS[id];
 
@@ -28,7 +27,7 @@ const WATCH = (() => {
     { id: 'newyear', look: 'laughing', wear: 'party', when: '([MONTH] == 12 && [DAY] == 31) || ([MONTH] == 1 && [DAY] == 1)' },
     { id: 'awake', look: 'skeptical', wear: 'nightcap', when: hour(0, 2) },
     { id: 'asleep', look: 'sleepy', wear: 'nightcap', when: '[HOUR_0_23] == 23 || [HOUR_0_23] <= 5' },
-    { id: 'rain', look: 'eye_roll', wear: 'umbrella', when: '[WEATHER.IS_AVAILABLE] && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 12)' },
+    { id: 'rain', look: 'offended', wear: 'umbrella', when: '[WEATHER.IS_AVAILABLE] && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 12)' },
     { id: 'goal', look: 'fond', when: '[STEP_PERCENT] >= 100 && [MINUTE] < 15' },
     { id: 'coffee', look: 'side_glance', wear: 'coffee', when: hour(6, 8) },
     { id: 'focused', look: 'focused', when: hour(9) },
@@ -58,7 +57,6 @@ const WATCH = (() => {
     const dots = pose.eyes.map(({ pupil: [x, y, r] }) => ({ d: disc(x, y, r, r * 1.15), fill: INK }));
     if (pupils === 'only') return [{ m, paths: dots.filter((p) => p.d) }];
     const f = FACE.draw(pupils === 'with' ? pose : { ...pose, eyes: pose.eyes.map((e) => ({ ...e, pupil: [e.pupil[0], e.pupil[1], 0] })) }, take);
-    const front = wear === 'umbrella' ? layers.front.filter((p) => !(p.fill === '#6A9BCC' && onSlot(p.d, aloft))) : layers.front;
     const groups = [
       { m: aloft, paths: [...edge(layers.back), ...layers.back] },
       { m, paths: [
@@ -66,7 +64,7 @@ const WATCH = (() => {
         ...['nose', 'eyes', 'brows'].map((k) => ({ d: f[k], fill: INK })), { d: f.lips, fill: '#B8606A' }, { d: f.inner, fill: f.innerFill },
         ...layers.skin, ...props
       ] },
-      { m: aloft, paths: [...edge(front), ...front] }
+      { m: aloft, paths: [...edge(layers.front), ...layers.front] }
     ];
     if (mark) groups.push(...floating(mark, wear, take));
     return groups.map((g) => ({ ...g, paths: g.paths.filter((p) => p.d) }));
@@ -78,8 +76,8 @@ const WATCH = (() => {
   const GAZE = [[9, 20], [40, 51]]; // seconds of the minute
   const BLINK = { every: 6, at: 3, half: 0.24, shut: [0.06, 0.18] }; // seconds: she blinks for `half`, fully shut in between
   const EYES = [[345, 380], [665, 548]]; // the part of the face a blink repaints
-  const eyeBox = (s) => { const m = times(HEAD, fitted(WEAR.wear(s.wear, 0).fit)), [a, b] = EYES.map(([x, y]) => [Math.round(m[0] * x + m[4]), Math.round(m[3] * y + m[5])]); return [a[0], a[1], b[0] - a[0], b[1] - a[1]]; };
-  const reach = (s) => { const [k] = WEAR.wear(s.wear, 0).fit; return { side: 17 * SCALE * k * FACE.follow(s.look), own: (poseOf(s.look).eyes[0].pupil[0] - 440) * SCALE * k }; };
+  const eyeBox = (s) => { const m = times(HEAD, fitted(s.wear)), [a, b] = EYES.map(([x, y]) => [Math.round(m[0] * x + m[4]), Math.round(m[3] * y + m[5])]); return [a[0], a[1], b[0] - a[0], b[1] - a[1]]; };
+  const reach = (s) => { const [k] = fitted(s.wear); return { side: 17 * SCALE * k * FACE.follow(s.look), own: (poseOf(s.look).eyes[0].pupil[0] - 440) * SCALE * k }; };
 
   // A poke: startled, then offended. The frames cover whatever she was doing, so every mood in the same outfit shares them.
   // ticks: how long each frame stays, at 12 a second.
