@@ -37,15 +37,24 @@ It has its own version, at the top of `watch/build.mjs`, and no code inside, onl
 
 That needs Playwright and the Ubuntu packages `aapt`, `zipalign`, `apksigner` and `android-framework-res`. Updates only install over a build signed with the same key, which is not in this repository. `out/previews` then shows every mood, read back from the finished file.
 
-## Source
+## Where things live
 
-- `src/face.js` is the drawing and `src/puppet.js` is how she moves. The script and the app share both.
-- `src/browser.js` and `src/link.js` are what she needs on claude.ai. `node build.mjs` joins everything into the script.
-- `app/` is the Windows app, in Rust. `cargo test` in there runs on any system, and `app/pack.sh dist` builds the `.exe` and the `.mcpb`.
+One folder for each place she lives in, and one for what they share.
+
+| Folder | What is in it |
+| --- | --- |
+| `art/` | Her drawing (`face.js`), how she moves (`puppet.js`) and the icons. Every platform reads from here and none keeps a copy, so a change to her face reaches all of them. |
+| `browser/` | What she needs on claude.ai, and the current `farah.[version].user.js`. `node browser/build.mjs` joins it with `art/` into the script. |
+| `watch/` | The Wear OS face, described above. `node watch/build.mjs out` builds the `.apk`. |
+| `windows/` | The Windows app, in Rust. `cargo test` in there runs on any system, and `windows/pack.sh dist` builds the `.exe` and the `.mcpb`. |
+
+A new platform gets its own folder beside these, with its own build. `android/` is the name set aside for the next one. A platform folder may use `art/`, never another platform's code.
+
+`farah.user.js` stays at the root, because installed scripts update from that address. Built apps go in `dist/`, which git ignores, and signing keys never go in the repository.
 
 ## Versions
 
 - Versions follow [SemVer](https://semver.org).
-- The version is written once, in `app/Cargo.toml`, for the script and the app.
-- `farah.[version].user.js` is the current script. `farah.user.js` is an exact copy of it at an address that never changes, which is what Tampermonkey reads. `node build.mjs` writes both, so run it in every release, or nobody gets the update.
+- The version is written once, in `windows/Cargo.toml`, for the script and the Windows app.
+- `browser/farah.[version].user.js` is the current script. `farah.user.js` is an exact copy of it at an address that never changes, which is what Tampermonkey reads. `node browser/build.mjs` writes both, so run it in every release, or nobody gets the update.
 - Every version has its own commit, titled with its number. Versions 0.1.2 to 0.1.4 were not kept.

@@ -1,4 +1,4 @@
-//! Farah on the Windows desktop. The drawing and the manners are the JavaScript in ../../src, shared with the userscript.
+//! Farah on the Windows desktop. The drawing and the manners are the JavaScript in ../../art, shared with the userscript.
 #![windows_subsystem = "windows"]
 #![cfg_attr(not(windows), allow(dead_code))]
 

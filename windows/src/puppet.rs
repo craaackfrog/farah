@@ -5,8 +5,8 @@ use tiny_skia::{Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transfo
 
 const CODE: &str = concat!(
     include_str!("shim.js"),
-    include_str!("../../src/face.js"),
-    include_str!("../../src/puppet.js"),
+    include_str!("../../art/face.js"),
+    include_str!("../../art/puppet.js"),
     include_str!("desktop.js")
 );
 

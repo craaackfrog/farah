@@ -1,5 +1,5 @@
 // What the watch face shows and when. The build turns this into the APK, and the design board plays it live.
-// Expects FACE, WEAR and PLAYS from ../src/face.js. Units are the 480 x 480 canvas of the Watch Face Format.
+// Expects FACE, WEAR and PLAYS from ../art/face.js. Units are the 480 x 480 canvas of the Watch Face Format.
 const WATCH = (() => {
   const { brush, disc, blob } = FACE.tools;
   const INK = '#000000', IVORY = '#FAF9F5', CLAY = '#D97757', STRAW = '#EBCB8B';
