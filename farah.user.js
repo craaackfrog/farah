@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.24.0
+// @version      0.24.1
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -21,7 +21,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.24.0';
+const VERSION = '0.24.1';
 
 // Farah's drawing: her face, her accessories and her little scenes, as SVG path data. Knows nothing about where it is shown.
 
@@ -617,7 +617,7 @@ const PLAYS = (() => {
     }
   };
 
-  // A reply is ready: she smiles while the place she lives in makes her jump
+  // A reply is ready: she smiles while the place she lives in makes her skip
   const call = { clash: [], ms: 2600, looks: [[0, 'fond']], draw: () => [] };
 
   const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy, call };
@@ -1792,7 +1792,7 @@ function tellApp(dressed) {
   link.toldAt = now;
   askApp('/mood', news, () => {});
 }
-// ---------- A reply is ready while you are elsewhere: she jumps, and a click on her brings you here ----------
+// ---------- A reply is ready while you are elsewhere: she skips, and a click on her brings you here ----------
 function replyReady() {
   if (!link.key || link.calling || isHere() || !GM_getValue('out', false)) return;
   link.calling = true;

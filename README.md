@@ -18,7 +18,7 @@ She also comes along by herself when you go to another tab or window, and goes b
 
 **What she does on the desktop**
 
-- When a reply is ready and you are elsewhere, she jumps from side to side and shows a dot. A click on her brings you to the tab.
+- When a reply is ready and you are elsewhere, she skips a little and shows a dot. A click on her brings you to the tab.
 - She nods along to what Windows says is playing and sometimes comments on it. Titles never leave the app.
 - After three hours without a ten-minute break, late at night, she asks about dinner. Once a night.
 - She steps aside while something fills her screen, such as a film, a game or a presentation.

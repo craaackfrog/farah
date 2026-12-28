@@ -592,7 +592,7 @@ const PLAYS = (() => {
     }
   };
 
-  // A reply is ready: she smiles while the place she lives in makes her jump
+  // A reply is ready: she smiles while the place she lives in makes her skip
   const call = { clash: [], ms: 2600, looks: [[0, 'fond']], draw: () => [] };
 
   const IDLE = { gum, whistle, butterfly, kitten }, EFFORT = { pencil, tongue, sweat, steam }, SCENES = { ...IDLE, ...EFFORT, dizzy, call };

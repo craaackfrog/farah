@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_reply_makes_her_jump_and_takes_the_click() {
+    fn a_waiting_reply_makes_her_skip_and_takes_the_click() {
         let mut p = Puppet::new();
         p.call("startAt", (800.0, 600.0));
         p.eval("naggedAt = Date.now(); ''");
@@ -336,8 +336,8 @@ mod tests {
         let steps: Vec<Step> = (0..3200).step_by(16).map(|t| p.step(f64::from(t), [0.0, 0.0], 0.0).unwrap()).collect();
         let most = |of: fn(&Step) -> f64| steps.iter().map(of).fold(0.0, f64::max);
         let far = [most(|s| 600.0 - s.pos[1]), most(|s| s.pos[0] - 800.0), most(|s| 800.0 - s.pos[0]), most(|s| s.bend[0].abs())];
-        assert!(far[0] > 12.0 && far[1] > 3.0 && far[2] > 3.0 && far[3] > 5.0, "up, both ways and tilted: {far:?}");
-        assert!(far[0] < 40.0 && far[3] < 24.0, "not across the screen: {far:?}");
+        assert!(far[0] > 3.0 && far[1] > 0.5 && far[2] > 0.5 && far[3] > 1.0, "up, both ways and tilted: {far:?}");
+        assert!(far[0] < 10.0 && far[3] < 6.0, "a light skip: {far:?}");
         assert_eq!(p.eval("idle.id"), "call");
         run(&mut p, 3200, 1000);
         assert_eq!(p.eval("body.pos.join()"), "800,600", "back in her place");
