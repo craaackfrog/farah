@@ -1,5 +1,5 @@
 // A small reader of the Watch Face Format, only for the elements this face uses. It shows what the XML says, to check a build without a watch.
-// moment: the data sources by name, plus AMBIENT, TAP: seconds since a tap, and DIGITS: the option picked in the settings.
+// moment: the data sources by name, plus AMBIENT, TAP: seconds since a tap, and DIGITS and HAIR: the options picked in the settings.
 async function renderWatchFace(xml, files, moment) {
   const doc = new DOMParser().parseFromString(xml, 'text/xml');
   if (doc.querySelector('parsererror')) throw new Error(doc.querySelector('parsererror').textContent);
@@ -22,7 +22,7 @@ async function renderWatchFace(xml, files, moment) {
       if (hit) kids(hit).forEach((c) => draw(c, slot));
       return;
     }
-    if (el.tagName === 'ListConfiguration') { const id = moment.DIGITS || 'tall'; kids(kids(el).find((o) => o.getAttribute('id') === id)).forEach((c) => draw(c, slot)); return; }
+    if (el.tagName === 'ListConfiguration') { const id = { digits: moment.DIGITS || 'tall', hair: moment.HAIR || 'hijab' }[el.getAttribute('id')]; kids(kids(el).find((o) => o.getAttribute('id') === id)).forEach((c) => draw(c, slot)); return; }
     if (!['Group', 'PartImage', 'PartText', 'PartAnimatedImage', 'DigitalClock', 'TimeText', 'ComplicationSlot'].includes(el.tagName)) return;
     const a = { alpha: 255, angle: 0 };
     for (const { name, value: v } of el.attributes) a[name] = isNaN(v) ? v : +v;
