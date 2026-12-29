@@ -5,7 +5,7 @@ const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
-const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, awayTimer: 0, tab: Math.random().toString(36).slice(2) };
+const link = { key: GM_getValue('linkKey', ''), up: false, music: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
 function askApp(path, body, done, timeout = 5000) {
   return GM_xmlhttpRequest({
@@ -59,12 +59,13 @@ function listen() {
     });
     return;
   }
-  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', { music }, (answer) => {
+  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', { music: link.music }, (answer) => {
     if (link.wait !== mine) return;
     link.wait = null;
     link.up = !!answer;
     if (!answer) link.retry = Date.now() + RETRY_MS;
-    music = !!answer && !!answer.music;
+    link.music = !!answer && !!answer.music;
+    music = link.music && !SITE; // no nodding along on the sites where she looks away
     if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
     if (answer && answer.panel) { if (SITE) settingsAtHome(); else openPanel(); }

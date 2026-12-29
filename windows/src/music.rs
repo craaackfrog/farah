@@ -1,12 +1,13 @@
 //! What is playing, as Windows tells any app that asks. It stays in this process.
 
+use crate::players::is_player;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
 use windows::Media::MediaPlaybackType;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
-/// Title and artist, or nothing while nothing plays.
+/// Title and artist, or nothing while no music app plays.
 pub type Track = Option<(String, String)>;
 
 pub fn listen() -> Arc<Mutex<Track>> {
@@ -30,6 +31,10 @@ pub fn listen() -> Arc<Mutex<Track>> {
 
 fn playing(manager: &Manager) -> windows::core::Result<Track> {
     for session in manager.GetSessions()? {
+        // Before anything else is read, so the title of any other sound never gets here
+        if !is_player(&session.SourceAppUserModelId()?.to_string()) {
+            continue;
+        }
         let info = session.GetPlaybackInfo()?;
         let video = info.PlaybackType().and_then(|t| t.Value()).is_ok_and(|t| t == MediaPlaybackType::Video);
         if info.PlaybackStatus()? == Status::Playing && !video {
