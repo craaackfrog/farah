@@ -6,6 +6,8 @@ mod link;
 mod mcp;
 #[cfg(windows)]
 mod music;
+#[cfg_attr(not(windows), allow(unused))]
+mod players;
 mod puppet;
 #[cfg_attr(not(windows), allow(unused))]
 mod update;

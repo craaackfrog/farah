@@ -23,6 +23,7 @@ function beShy() {
   tryOn = idle || now < reaction.until ? 'nightcap' : 'blindfold';
   setLook(null);
   listen();
+  stayOnTop();
   place();
 }
 

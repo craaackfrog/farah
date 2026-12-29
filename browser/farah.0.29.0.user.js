@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Farah for claude.ai
 // @namespace    farah-face
-// @version      0.28.0
+// @version      0.29.0
 // @description  An animated brush-drawn face beside the claude.ai composer that changes mood with each reply and dresses for the date, the hour and the weather. On other sites you pick, she looks away.
 // @match        https://claude.ai/*
 // @match        *://*/*
@@ -23,7 +23,7 @@
 (() => {
 'use strict';
 
-const VERSION = '0.28.0';
+const VERSION = '0.29.0';
 // Everywhere but claude.ai she only shows up on the sites typed into her settings. On any other page the script ends here.
 // The list stays in Tampermonkey's storage: it is never in the settings that the Windows app gets.
 const HOME = 'https://claude.ai/';
@@ -1379,6 +1379,20 @@ Object.assign(host.style, {
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, role: 'img' });
 host.append(svg);
 document.body.append(host);
+// Elsewhere other scripts may already use the highest z-index, so she goes into the browser's top layer, which is above any of it
+if (SITE) {
+  host.popover = 'manual';
+  Object.assign(host.style, { inset: 'auto', left: '0', top: '0', margin: '0', padding: '0', border: '0' });
+}
+let dialogBelow = null;
+function stayOnTop() {
+  if (!host.showPopover || document.fullscreenElement) return; // a film on the whole screen is left alone
+  // A dialog that opened after her covers her until she enters again
+  const dialog = [...document.querySelectorAll('dialog:modal')].pop() || null;
+  if (dialog && dialog !== dialogBelow && host.matches(':popover-open')) host.hidePopover();
+  dialogBelow = dialog;
+  if (!host.matches(':popover-open')) host.showPopover();
+}
 // Some shapes are also stroked in their own color, to stand out from what is behind them
 function rim(el, { fill, edge }) {
   if (edge) for (const [k, v] of [['stroke', fill], ['stroke-width', edge], ['stroke-linejoin', 'round']]) el.setAttribute(k, v);
@@ -1901,7 +1915,7 @@ const APP = 'http://127.0.0.1:32724'; // FARAH on a phone keypad
 const ESCAPE_SPEED = 1000; // px per second. Hitting the edge of the page slower than this only bounces.
 const AWAY_MS = 600; // a quicker switch than this doesn't move her
 const RETRY_MS = 10 * 1000, TELL_EVERY = 45 * 1000;
-const link = { key: GM_getValue('linkKey', ''), up: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, awayTimer: 0, tab: Math.random().toString(36).slice(2) };
+const link = { key: GM_getValue('linkKey', ''), up: false, music: false, out: GM_getValue('out', false), wait: null, retry: 0, told: '', toldAt: 0, leaving: false, landing: false, calling: false, awayTimer: 0, tab: Math.random().toString(36).slice(2) };
 
 function askApp(path, body, done, timeout = 5000) {
   return GM_xmlhttpRequest({
@@ -1955,12 +1969,13 @@ function listen() {
     });
     return;
   }
-  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', { music }, (answer) => {
+  mine.request = askApp(link.out ? '/wait/out' : '/wait/in', { music: link.music }, (answer) => {
     if (link.wait !== mine) return;
     link.wait = null;
     link.up = !!answer;
     if (!answer) link.retry = Date.now() + RETRY_MS;
-    music = !!answer && !!answer.music;
+    link.music = !!answer && !!answer.music;
+    music = link.music && !SITE; // no nodding along on the sites where she looks away
     if (answer && answer.say && mayTalk()) say(answer.say);
     setOut(!!answer && answer.out, answer && answer.at);
     if (answer && answer.panel) { if (SITE) settingsAtHome(); else openPanel(); }
@@ -2082,6 +2097,7 @@ function beShy() {
   tryOn = idle || now < reaction.until ? 'nightcap' : 'blindfold';
   setLook(null);
   listen();
+  stayOnTop();
   place();
 }
 
@@ -2126,7 +2142,7 @@ const HABITS = [
 const DESKTOP = [
   ['follow', 'Follow me to other windows', 'She goes along and comes back with you.'],
   ['skips', 'Skip when a reply is ready', 'Off, only the dot shows.'],
-  ['music', 'Nod to the music', 'And comment on it, sometimes.'],
+  ['music', 'Nod to the music', 'Only from music apps, such as Spotify, Cider or Apple Music.'],
   ['dinner', 'Ask about dinner', 'Late at night, after three hours without a break.']
 ];
 const SCENES = [['gum', 'Bubblegum'], ['whistle', 'Whistling'], ['butterfly', 'Butterfly'], ['kitten', 'Kitten'], ['pencil', 'Pencil'], ['tongue', 'Tongue out'], ['sweat', 'Sweating'], ['steam', 'Steam']];

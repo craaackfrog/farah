@@ -44,6 +44,20 @@ Object.assign(host.style, {
 const svg = svgEl('svg', { viewBox: '80 65 860 860', width: SIZE, height: SIZE, role: 'img' });
 host.append(svg);
 document.body.append(host);
+// Elsewhere other scripts may already use the highest z-index, so she goes into the browser's top layer, which is above any of it
+if (SITE) {
+  host.popover = 'manual';
+  Object.assign(host.style, { inset: 'auto', left: '0', top: '0', margin: '0', padding: '0', border: '0' });
+}
+let dialogBelow = null;
+function stayOnTop() {
+  if (!host.showPopover || document.fullscreenElement) return; // a film on the whole screen is left alone
+  // A dialog that opened after her covers her until she enters again
+  const dialog = [...document.querySelectorAll('dialog:modal')].pop() || null;
+  if (dialog && dialog !== dialogBelow && host.matches(':popover-open')) host.hidePopover();
+  dialogBelow = dialog;
+  if (!host.matches(':popover-open')) host.showPopover();
+}
 // Some shapes are also stroked in their own color, to stand out from what is behind them
 function rim(el, { fill, edge }) {
   if (edge) for (const [k, v] of [['stroke', fill], ['stroke-width', edge], ['stroke-linejoin', 'round']]) el.setAttribute(k, v);

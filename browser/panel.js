@@ -17,7 +17,7 @@ const HABITS = [
 const DESKTOP = [
   ['follow', 'Follow me to other windows', 'She goes along and comes back with you.'],
   ['skips', 'Skip when a reply is ready', 'Off, only the dot shows.'],
-  ['music', 'Nod to the music', 'And comment on it, sometimes.'],
+  ['music', 'Nod to the music', 'Only from music apps, such as Spotify, Cider or Apple Music.'],
   ['dinner', 'Ask about dinner', 'Late at night, after three hours without a break.']
 ];
 const SCENES = [['gum', 'Bubblegum'], ['whistle', 'Whistling'], ['butterfly', 'Butterfly'], ['kitten', 'Kitten'], ['pencil', 'Pencil'], ['tongue', 'Tongue out'], ['sweat', 'Sweating'], ['steam', 'Steam']];
