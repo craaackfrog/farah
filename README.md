@@ -40,7 +40,7 @@ The app listens on `127.0.0.1:32724` only, and refuses every request without the
 
 ## The watch face
 
-`farah-watch.[version].apk` is a Wear OS face for the Galaxy Watch8, on true black. Her mood follows the hour, and rain, a low battery, a racing heart, the step goal and New Year change it too. Tapping her startles her. Always-on mode shows only her sleeping outline. Hold the face and open its settings to choose the digits (tall ones like the Galaxy lock screen, One UI Sans, Figtree, Lexend or the brush) and what the two corner shortcuts show.
+`farah-watch.[version].apk` is a Wear OS face for the Galaxy Watch8, on true black. Her mood follows the hour, and rain, a low battery, a racing heart, the step goal and New Year change it too. Tapping her startles her. Always-on mode shows only her sleeping outline. Hold the face and open its settings to choose the digits (tall ones like the Galaxy lock screen, One UI Sans, Figtree, Lexend or the brush) whether she wears the hijab or her hair down, and what the two shortcuts show. In Ramadan and Eid she wears the hijab either way. Nothing sits where the watch puts its status icons, at the top, and only her shoulders are behind the Now Bar.
 
 It has its own version, at the top of `watch/build.mjs`, and no code inside, only images and a Watch Face Format file. To build it:
 

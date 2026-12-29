@@ -8,3 +8,6 @@ export const MOMENTS = {
   racing: at(18, 40, 12, { HEART_RATE: 151 }), low: at(18, 40, 12, { BATTERY_PERCENT: 9 }), charging: at(18, 40, 12, { BATTERY_PERCENT: 9, BATTERY_CHARGING_STATUS: true }), rain: at(18, 40, 12, { 'WEATHER.CONDITION': 6 }), goal: at(18, 10, 12, { STEP_PERCENT: 100 }), newyear: at(23, 58, 12, { DAY: 31, DAY_OF_WEEK_S: 'qui.' }),
   always_on: at(18, 40, 0, { AMBIENT: true })
 };
+// The same with her hair down, and the hijab back in Ramadan
+for (const name of ['smirk', 'blink', 'gaze_left', 'poke', 'poked', 'always_on', 'awake', 'asleep', 'coffee', 'rain', 'cat', 'newyear', 'curious', 'racing', 'laughing', 'low']) MOMENTS[`loose_${name}`] = { ...MOMENTS[name], HAIR: 'loose' };
+MOMENTS.loose_ramadan = { ...MOMENTS.smirk, HAIR: 'loose', YEAR: 2027, MONTH: 2, DAY: 20 };

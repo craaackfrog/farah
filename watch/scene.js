@@ -3,27 +3,32 @@
 const WATCH = (() => {
   const { brush, disc, blob } = FACE.tools;
   const INK = '#000000', IVORY = '#FAF9F5', CLAY = '#D97757', STRAW = '#EBCB8B';
-  const SCALE = 0.45, HEAD = [SCALE, 0, 0, SCALE, 240 - 505 * SCALE, 208 - 160 * SCALE]; // her head stands on the bottom edge
+  // The Galaxy Watch8 draws over the face: status icons in the top 62 units, and the open Now Bar at x 143 to 337, y 387 to 452.
+  // So the date starts below the icons, and her chin stays above the Now Bar with only her shoulders behind it.
+  const JAW = 741, FLOOR = 379, SCALE = 0.357, stand = (s) => [s, 0, 0, s, 240 - 505 * s, FLOOR - JAW * s], HEAD = stand(SCALE);
   const times = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
   // On black her hijab is cloth in clay around a paper face. It has a drawing of its own, simpler than the one in art/.
   const wide = (p) => p.map(([x, y]) => [505 + (x - 505) * 1.14, y]);
   const HOOD = wide([[270, 860], [312, 660], [308, 420], [370, 240], [500, 175], [628, 225], [692, 400], [690, 650], [745, 860]]);
   const OPENING = wide([[370, 430], [375, 590], [430, 695], [505, 735], [580, 700], [635, 595], [638, 430], [590, 350], [505, 315], [420, 345], [370, 430]]);
   const CLOTH = blob([...HOOD, [650, 880], [505, 890], [360, 880]]), SKIN = blob(OPENING.slice(0, -1));
-  const LINES = [0, 0.7].map((o) => brush(HOOD, 30, 2.9 + o) + brush(OPENING, 23, 1.4 + o));
-  // Hair down is wider than the hijab, so the head is 15% smaller and the shortcuts sit above the curls. The build does not use it yet.
-  const LOOSE = SCALE * 0.85, HEADS = { hijab: HEAD, official: [LOOSE, 0, 0, LOOSE, 240 - 505 * LOOSE, 484 - 915 * LOOSE] };
+  const SHOULDERS = blob([[400, 700], [272, 800], [190, 850], [130, 930], [100, 1040], [100, 1350], [910, 1350], [910, 1040], [880, 930], [820, 850], [738, 800], [610, 700]]);
+  const FOLD = [...wide([[283, 800]]), ...HOOD.slice(1, -1), ...wide([[729, 797]])]; // the line stops where the shoulders begin
+  const LINES = [0, 0.7].map((o) => brush(FOLD, 30, 2.9 + o) + brush(OPENING, 23, 1.4 + o));
+  // Hair down is wider and taller than the hijab, so the head is a little smaller
+  const HEADS = { hijab: HEAD, official: stand(0.33) };
+  const DRESS = 'M165 990H835L890 1400H110Z'; // carries her black top on to the edge of the screen
   const RIM = 22; // the ivory line that keeps black hair off the black
   // Hats shrink the head towards the shoulders. Here the chin stays put instead, or the round edge would cut her mouth.
   // Tall things shrink a little more so they stay under the digits, and the cup's lean would push her onto a corner shortcut
-  const SHRINK = { party: 0.91, cat: 0.92, umbrella: 0.95 }, CENTRED = ['coffee'];
+  const SHRINK = { party: 0.85, cat: 0.86, umbrella: 0.85 }, CENTRED = ['coffee'];
   const CHIN = 735, fitted = (wear) => { const [k, dx] = WEAR.wear(wear, 0).fit, s = k * (SHRINK[wear] || 1); return [s, 0, 0, s, 505 * (1 - s) + (CENTRED.includes(wear) ? 0 : dx), CHIN * (1 - s)]; };
   // The two corner shortcuts: where their boxes sit on the watch
-  const SLOTS = [58, 330].map((x) => ({ x, y: 304, w: 92, h: 82 })), LOOSE_SLOTS = [14, 370].map((x) => ({ x, y: 234, w: 92, h: 82 }));
+  const SLOTS = [29, 359].map((x) => ({ x, y: 244, w: 92, h: 82 }));
 
   // Accessories made for a light page: a paper edge keeps their black lines visible, and the cup moves in from the round edge
-  const NUDGE = { coffee: [-125, -420], party: [0, 24], cat: [0, 14] };
-  const LOOSE_NUDGE = { coffee: [-170, -330] };
+  const NUDGE = { coffee: [-100, -335], party: [0, 24], cat: [0, 14] };
+  const LOOSE_NUDGE = { coffee: [-50, -390] };
   const edge = (paths) => paths.map((p) => ({ d: p.d, fill: IVORY, edge: 13 }));
   const poseOf = (id) => FACE.POSES[id] || FACE.EXTRAS[id];
 
@@ -54,10 +59,10 @@ const WATCH = (() => {
 
   // The marks beside her head float on black here, so their ink turns ivory
   const floating = (mark, wear, take, hair = 'hijab') => {
-    const { fit, mark: aside } = WEAR.wear(wear, take), k = FACE.marks(mark, take), high = k.at[1] < 400, [x, y] = high ? aside.map((v, i) => v + (hair === 'hijab' ? 0 : HAIR.build(hair).mark[i])) : [0, 0], lift = wear === 'party' ? -100 : 0; // clear of the right shortcut
+    const { fit, mark: aside } = WEAR.wear(wear, take), k = FACE.marks(mark, take), high = k.at[1] < 400, [x, y] = high ? aside.map((v, i) => v + (hair === 'hijab' ? 0 : HAIR.build(hair).mark[i])) : [0, 0], lift = wear === 'party' ? -100 : mark === 'startled' ? 60 : 0; // clear of the right shortcut and the digits
     return [{ m: times(times(HEADS[hair], fitted(wear)), [1, 0, 0, 1, x, y + lift]), paths: [{ d: k.ink, fill: high ? IVORY : INK }, { d: k.drop, fill: '#6A9BCC' }].filter((p) => p.d) }];
   };
-  const markOf = (s, take) => s.wear === 'umbrella' ? [] : floating(s.look, s.wear, take); // the rain already fills that spot
+  const markOf = (s, take, hair) => s.wear === 'umbrella' ? [] : floating(s.look, s.wear, take, hair); // the rain already fills that spot
 
   // Her head as groups of { m, paths }, back to front. pupils: 'with', 'without' or 'only'.
   const head = (pose, { wear = null, take = 0, mark = null, props = [], pupils = 'with', hair = 'hijab' } = {}) => {
@@ -68,7 +73,7 @@ const WATCH = (() => {
     const groups = [
       { m: aloft, paths: [...edge(layers.back), ...layers.back] },
       { m, paths: [
-        ...(hair === 'hijab' ? [{ d: CLOTH, fill: CLAY }, { d: SKIN, fill: IVORY }, ...layers.mid, { d: LINES[take ? 1 : 0], fill: INK }] : [...[down.rim.body, down.rim.head].map((d) => ({ d, fill: IVORY, edge: RIM })), ...down.back, ...down.body, ...down.under]),
+        ...(hair === 'hijab' ? [{ d: SHOULDERS, fill: CLAY }, { d: CLOTH, fill: CLAY }, { d: SKIN, fill: IVORY }, ...layers.mid, { d: LINES[take ? 1 : 0], fill: INK }] : [...[DRESS, down.rim.body, down.rim.head].map((d) => ({ d, fill: IVORY, edge: RIM })), { d: DRESS, fill: INK }, ...down.back, ...down.body, ...down.under]),
         { d: f.cheeks, fill: f.cheekFill },
         ...['nose', 'eyes', 'brows'].map((k) => ({ d: f[k], fill: INK })), { d: f.lips, fill: CLAY }, { d: f.inner, fill: f.innerFill },
         ...layers.skin, ...props, ...(down ? down.over : [])
@@ -85,12 +90,12 @@ const WATCH = (() => {
   const GAZE = [[9, 20], [40, 51]]; // seconds of the minute
   const BLINK = { every: 6, at: 3, half: 0.24, shut: [0.06, 0.18] }; // seconds: she blinks for `half`, fully shut in between
   const EYES = [[345, 380], [665, 548]]; // the part of the face a blink repaints
-  const eyeBox = (s) => { const m = times(HEAD, fitted(s.wear)), [a, b] = EYES.map(([x, y]) => [Math.round(m[0] * x + m[4]), Math.round(m[3] * y + m[5])]); return [a[0], a[1], b[0] - a[0], b[1] - a[1]]; };
-  const reach = (s) => { const [k] = fitted(s.wear); return { side: 17 * SCALE * k * FACE.follow(s.look), own: (poseOf(s.look).eyes[0].pupil[0] - 440) * SCALE * k }; };
+  const eyeBox = (s, hair) => { const m = times(HEADS[hair], fitted(s.wear)), [a, b] = EYES.map(([x, y]) => [Math.round(m[0] * x + m[4]), Math.round(m[3] * y + m[5])]); return [a[0], a[1], b[0] - a[0], b[1] - a[1]]; };
+  const reach = (s, hair) => { const k = times(HEADS[hair], fitted(s.wear))[0]; return { side: 17 * k * FACE.follow(s.look), own: (poseOf(s.look).eyes[0].pupil[0] - 440) * k }; };
 
   // A poke: startled, then offended. The frames cover whatever she was doing, so every mood in the same outfit shares them.
   // ticks: how long each frame stays, at 12 a second.
-  const poke = (wear) => {
+  const poke = (wear, hair) => {
     const base = FACE.POSES.neutral, hit = FACE.POSES.startled, cross = FACE.POSES.offended;
     const between = (a, b) => [0.35, 0.65].map((t) => ({ pose: FACE.mix(a, b, t), take: 0, ticks: 1 }));
     const frames = [
@@ -98,8 +103,8 @@ const WATCH = (() => {
       ...between(hit, cross), { pose: cross, take: 1, ticks: 6 }, { pose: cross, take: 0, ticks: 6 }, { pose: FACE.blink(cross, 1), take: 0, ticks: 1 }
     ];
     // Black over the marks of the mood underneath, or they would show around the frames
-    const wipes = STATES.filter((s) => (s.wear || null) === wear).flatMap((s) => [0, 1].flatMap((take) => markOf(s, take))).map((g) => ({ m: g.m, paths: g.paths.map((p) => ({ d: p.d, fill: INK, edge: 24 })) }));
-    return frames.map(({ pose, take, mark, ticks }) => ({ ticks, groups: [...wipes, ...head(pose, { wear, take, mark })] }));
+    const wipes = STATES.filter((s) => (s.wear || null) === wear).flatMap((s) => [0, 1].flatMap((take) => markOf(s, take, hair))).map((g) => ({ m: g.m, paths: g.paths.map((p) => ({ d: p.d, fill: INK, edge: 24 })) }));
+    return frames.map(({ pose, take, mark, ticks }) => ({ ticks, groups: [...wipes, ...head(pose, { wear, take, mark, hair })] }));
   };
 
   // Digits in the same brush, on a 100 x 150 sheet
@@ -129,12 +134,12 @@ const WATCH = (() => {
     8: 'M23 9C5 9 5 48 23 48C41 48 41 9 23 9ZM23 48C3 48 3 91 23 91C43 91 43 48 23 48Z',
     9: 'M10 83C16 97 37 93 37 60V28C37 3 9 3 9 29C9 53 32 56 37 42'
   };
-  const TALLCLOCK = { y: 66, w: 57, h: 108, hours: 110, minutes: 256 };
-  const tall = (n, width) => ({ d: TALL[n], stroke: width, m: [1.08, 0, 0, 1.08, (TALLCLOCK.w - 46 * 1.08) / 2, 0] });
-  const tallColon = (width) => [{ m: [1, 0, 0, 1, 0, 0], paths: [30, 62].map((y) => ({ d: `M240 ${TALLCLOCK.y + 108 * y / 100}v11`, stroke: width, fill: IVORY })) }];
+  const TALLCLOCK = { y: 90, w: 44, h: 84, hours: 140, minutes: 252 };
+  const tall = (n, width) => ({ d: TALL[n], stroke: width, m: [0.84, 0, 0, 0.84, (TALLCLOCK.w - 46 * 0.84) / 2, 0] });
+  const tallColon = (width) => [{ m: [1, 0, 0, 1, 0, 0], paths: [30, 62].map((y) => ({ d: `M240 ${TALLCLOCK.y + TALLCLOCK.h * y / 100}v8.5`, stroke: width, fill: IVORY })) }];
 
-  // The clock row. Brushed digits are 62 x 93, hours in ivory and minutes in clay
-  const CLOCK = { y: 62, w: 62, h: 93, k: 0.62, hours: 100, minutes: 256, colon: [240, [92, 124]], brush: 22, thin: 8, type: 108 }; // type: the size in the watch's own font
+  // The clock row. Brushed digits are 56 x 84, hours in ivory and minutes in clay
+  const CLOCK = { y: 88, w: 56, h: 84, k: 0.56, hours: 112, minutes: 256, colon: [240, [115, 144]], brush: 22, thin: 8, type: 96 }; // type: the size in the watch's own font
 
   const colon = () => [{ m: [1, 0, 0, 1, 0, 0], paths: CLOCK.colon[1].map((y, i) => ({ d: brush([[239 + i, y - 2], [241, y + 3]], 13, 1 + i), fill: IVORY })) }];
 
@@ -142,7 +147,7 @@ const WATCH = (() => {
   const outline = (hair = 'hijab') => {
     const pose = FACE.POSES.sleepy, f = FACE.draw(pose, 0), w = (e) => ({ ...e, w: [9, 5] });
     const thin = FACE.draw({ ...pose, eyes: pose.eyes.map(w) }, 0), lips = pose.lips;
-    const around = hair === 'hijab' ? [brush(HOOD, 9, 2.9), brush(OPENING, 7, 1.4)] : HAIR.outline();
+    const around = hair === 'hijab' ? [brush([[100, 1040], [130, 930], [190, 850], ...FOLD, [820, 850], [880, 930], [910, 1040]], 9, 2.9), brush(OPENING, 7, 1.4)] : HAIR.outline();
     return [{ m: HEADS[hair], paths: [...around, f.nose, thin.eyes, ...pose.brows.map((b, i) => brush([...b.slice(0, 5)], 8, 3 + i)), brush([...lips, lips[0]], 5, 2)].map((d) => ({ d, fill: '#A65A41' })) }];
   };
 
@@ -150,5 +155,5 @@ const WATCH = (() => {
   const stroked = (p) => `<path d="${p.d}" transform="matrix(${(p.m || [1, 0, 0, 1, 0, 0]).join(' ')})" fill="none" stroke="${p.fill}" stroke-width="${p.stroke}" stroke-linecap="round" stroke-linejoin="round"/>`;
   const svg = (groups, view = '0 0 480 480') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${view}">${groups.map((g) => `<g transform="matrix(${g.m.join(' ')})">${g.paths.map((p) => p.stroke ? stroked(p) : `<path d="${p.d}" fill="${black(p.fill)}"${p.edge ? ` stroke="${black(p.fill)}" stroke-width="${p.edge}" stroke-linejoin="round"` : ''}/>`).join('')}</g>`).join('')}</svg>`;
   const blinkOf = (s, amount) => FACE.blink(poseOf(s.look), amount);
-  return { STATES, stateHead, head, blinkOf, roams, GAZE, BLINK, eyeBox, reach, poke, digit, colon, tall, tallColon, TALLCLOCK, SLOTS, LOOSE_SLOTS, CLOCK, outline, svg, colors: { INK, IVORY, CLAY, STRAW } };
+  return { STATES, stateHead, head, blinkOf, roams, GAZE, BLINK, eyeBox, reach, poke, digit, colon, tall, tallColon, TALLCLOCK, SLOTS, CLOCK, outline, svg, colors: { INK, IVORY, CLAY, STRAW } };
 })();
